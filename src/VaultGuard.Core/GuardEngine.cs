@@ -21,6 +21,7 @@ public sealed class GuardEngine : IDisposable
     readonly Dictionary<string, DateTime> _lastLogged = [];
     readonly Dictionary<(int Pid, long Created), (int Count, DateTime Last)> _refusals = [];
     readonly BlockingCollection<Handover> _handovers = [];
+    readonly HashSet<(int Pid, long Created)> _frozen = [];
 
     /// <summary>A gate to lock again as soon as the real app is done, and strangers paused until then.</summary>
     sealed record Handover(FileGate? Gate, List<ProgramIdentity> Paused, DateTime Started, TimeSpan Limit);
@@ -125,7 +126,7 @@ public sealed class GuardEngine : IDisposable
         catch (OperationCanceledException) { }
     }
 
-    void Decide(FileGate gate)
+    void Decide(FileGate gate, int attempt = 0)
     {
         var clock = Stopwatch.StartNew();
         var vault = gate.Vault;
@@ -162,15 +163,22 @@ public sealed class GuardEngine : IDisposable
         foreach (var s in strangers)
         {
             bool theft = patterns[s.Pid] is not null && _settings.FreezeOnTheftPattern && MayPause(s);
-            if (mode == VaultMode.Block && (letIn || theft) && Programs.Freeze(s.Pid, s.Created)) frozen.Add(s.Pid);
+            if (mode == VaultMode.Block && (letIn || theft) && FreezeForUser(s)) frozen.Add(s.Pid);
         }
 
         if (refuse)
         {
             // A program that keeps trying is slowed down, so it can't crowd out the real app.
-            var paused = strangers.Where(s => !frozen.Contains(s.Pid) && CountRefusal(s) >= 3 && MayPause(s) && Programs.Freeze(s.Pid, s.Created)).ToList();
-            gate.Refuse();
-            if (paused.Count > 0) HandOver(new(null, paused, DateTime.UtcNow, TimeSpan.FromMilliseconds(250)));
+            int tries = strangers.Where(s => !frozen.Contains(s.Pid)).Select(CountRefusal).DefaultIfEmpty().Max();
+            var paused = tries < 3 ? [] : strangers.Where(s => !frozen.Contains(s.Pid) && MayPause(s) && Programs.Freeze(s.Pid, s.Created)).ToList();
+            if (!RefuseUnlessOwner(gate, vault))
+            {
+                foreach (var p in paused) Programs.Unfreeze(p.Pid, p.Created);
+                if (attempt < 5) Decide(gate, attempt + 1); // the real app has just arrived, so start over
+                else gate.Release(TimeSpan.FromMilliseconds(100));
+                return;
+            }
+            if (paused.Count > 0) HandOver(new(null, paused, DateTime.UtcNow, TimeSpan.FromMilliseconds(Math.Min(2000, 250 << Math.Min(tries - 3, 3)))));
         }
         else if (mode == VaultMode.Block && letIn)
         {
@@ -196,6 +204,39 @@ public sealed class GuardEngine : IDisposable
             Report(gate, who with { Pid = 0 }, unsure, refuse ? Severity.Warning : Severity.Info, ["Probably this program, but VaultGuard couldn't confirm it"], ms);
         if (likely.Count == 0)
             Report(gate, null, unsure, Severity.Info, ["Couldn't identify the program. It may be Windows, an antivirus or a backup tool"], ms);
+    }
+
+    /// <summary>
+    /// The real app could arrive between looking and refusing, and would be turned away too. So hold it still for a few
+    /// milliseconds, look once more, and refuse only if it isn't waiting. Returns false if it is.
+    /// </summary>
+    static bool RefuseUnlessOwner(FileGate gate, Vault vault)
+    {
+        var processes = OpenerFinder.Processes();
+        var held = processes.Values.Where(p => IsOwnerName(vault, p.Name) && Programs.Freeze(p.Pid, p.Created)).ToList();
+        try
+        {
+            if (held.Count > 0 && OpenerFinder.Find(gate.FilePath, gate.Id).Any(o =>
+                    held.Any(h => h.Pid == o.Pid) && ProgramIdentity.Of(o.Pid, processes).Owns(vault, out _))) return false;
+            gate.Refuse();
+            return true;
+        }
+        finally { foreach (var p in held) Programs.Unfreeze(p.Pid, p.Created); }
+    }
+
+    /// <summary>Freezes a program once, until the user decides about it.</summary>
+    bool FreezeForUser(ProgramIdentity who)
+    {
+        lock (_frozen)
+        {
+            if (_frozen.Contains((who.Pid, who.Created))) return true;
+            return Programs.Freeze(who.Pid, who.Created) && _frozen.Add((who.Pid, who.Created));
+        }
+    }
+
+    public void LetContinue(int pid, long created)
+    {
+        lock (_frozen) if (_frozen.Remove((pid, created))) Programs.Unfreeze(pid, created);
     }
 
     /// <summary>Pausing a part of Windows, such as File Explorer, could lock up the desktop.</summary>
@@ -256,7 +297,10 @@ public sealed class GuardEngine : IDisposable
                     open.Remove(h);
                     Finish(h);
                 }
-                if (open.Count > 0) Thread.Sleep(1);
+                if (open.Count == 0) continue;
+                // A one-millisecond sleep can take fifteen, long enough for a thief, so don't sleep at first.
+                if (open.Any(h => h.Gate != null && DateTime.UtcNow - h.Started < TimeSpan.FromMilliseconds(40))) Thread.Yield();
+                else Thread.Sleep(1);
             }
             catch (Exception e) { Problem?.Invoke("Locking again: " + e.Message); }
         }
@@ -264,7 +308,9 @@ public sealed class GuardEngine : IDisposable
     }
 
     static bool OwnerRunning(Vault vault, Dictionary<int, RunningProcess> processes) =>
-        processes.Values.Any(p => vault.Owners.Any(o => FileSystemName.MatchesSimpleExpression(o.Exe, p.Name)));
+        processes.Values.Any(p => IsOwnerName(vault, p.Name));
+
+    static bool IsOwnerName(Vault vault, string exe) => vault.Owners.Any(o => FileSystemName.MatchesSimpleExpression(o.Exe, exe));
 
     /// <summary>A program reaching for several unrelated vaults, or any decoy, behaves like a stealer.</summary>
     string? NotePattern(ProgramIdentity who, Vault vault)

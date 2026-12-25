@@ -124,13 +124,23 @@ void GuardTests()
         Thread.Sleep(1500);
         return Expect("REFUSED", thief, "read", key, ev);
     });
-    Case("A refused thief that keeps trying gets nothing while the real app works", VaultMode.Block, (_, ev, _) =>
+    for (int round = 1; round <= 4; round++)
+        Case($"A refused thief that keeps trying gets nothing while the real app works (round {round})", VaultMode.Block, (_, ev, _) =>
+        {
+            var t = Task.Run(() => Run(thief, "loop", key));
+            if (!Until(() => ev.Any(e => e.Program == "free-game.exe"), 5000)) return (false, "the thief never tried");
+            var o = Run(chrome, "own-loop", key);
+            string app = o?[0].Result ?? "NO ANSWER", stolen = t.Result?[0].Result ?? "NO ANSWER";
+            return (app == "READ" && stolen == "REFUSED", $"real app: {app} in {o?[0].Ms} ms; thief: {stolen} in {t.Result?[0].Ms} ms");
+        });
+    Case("Five thieves hammering at once can't get the real app refused", VaultMode.Block, (_, ev, _) =>
     {
-        var t = Task.Run(() => Run(thief, "loop", key));
-        if (!Until(() => ev.Any(e => e.Program == "free-game.exe"), 5000)) return (false, "the thief never tried");
+        var thieves = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "loop", key))).ToArray();
+        Until(() => ev.Any(e => e.Program == "free-game.exe"), 5000);
         var o = Run(chrome, "own-loop", key);
-        string app = o?[0].Result ?? "NO ANSWER", stolen = t.Result?[0].Result ?? "NO ANSWER";
-        return (app == "READ" && stolen == "REFUSED", $"real app: {app} in {o?[0].Ms} ms; thief: {stolen} in {t.Result?[0].Ms} ms");
+        Task.WaitAll(thieves);
+        string got = string.Join(",", thieves.Select(t => t.Result?[0].Result ?? "FROZEN"));
+        return (o?[0].Result == "READ" && !got.Contains("READ"), $"real app: {o?[0].Result ?? "NO ANSWER"} in {o?[0].Ms} ms; thieves: {got}");
     });
     Case("The real app opens its file 300 times in a row without one failure", VaultMode.Block, (_, ev, _) => Expect("READ", chrome, "own-burst", key, ev));
     Case("The same burst works while a thief hammers the file", VaultMode.Block, (_, ev, _) =>

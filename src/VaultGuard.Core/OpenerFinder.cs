@@ -35,7 +35,7 @@ public static unsafe class OpenerFinder
             for (int i = 0; i < count; i++)
             {
                 byte* t = threads + i * 0x50;
-                bool pausedInKernel = *(int*)(t + 0x44) == 5 && *(int*)(t + 0x48) == 0; // waiting, "Executive"
+                bool pausedInKernel = *(int*)(t + 0x44) == 5 && *(int*)(t + 0x48) is 0 or 5; // waiting: "Executive" or "Suspended"
                 if (!pausedInKernel) continue;
                 IntPtr thread = Native.OpenThread(Native.THREAD_QUERY_INFORMATION | Native.THREAD_GET_CONTEXT, false, (int)*(long*)(t + 0x30));
                 if (thread == 0) continue;

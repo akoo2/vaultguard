@@ -38,7 +38,12 @@ public partial class MainWindow : Window
         InitializeComponent();
         _startup = new(Host.Settings, Host.Folders.Data);
         _quarantine = new(Host.Folders.Data);
-        foreach (var e in Host.Log.Recent(200)) _activity.Insert(0, e);
+        foreach (var e in Host.Log.Recent(200))
+        {
+            _activity.Insert(0, e);
+            if (e.Severity != Severity.Info && DateTime.Now - e.Time < TimeSpan.FromDays(1)) _alerts.Insert(0, e);
+        }
+        while (_alerts.Count > 10) _alerts.RemoveAt(_alerts.Count - 1);
         ActivityList.ItemsSource = _activity;
         RecentAlerts.ItemsSource = _alerts;
         FrozenList.ItemsSource = _frozen;
@@ -144,7 +149,7 @@ public partial class MainWindow : Window
         if (!Programs.End(e.Pid, e.Created) && Programs.PathOf(e.Pid) == e.ProgramPath) throw new InvalidOperationException("Windows didn't allow VaultGuard to end this program.");
         Forget(e);
     }
-    void Continue(ActivityEvent e) { Programs.Unfreeze(e.Pid, e.Created); Forget(e); }
+    void Continue(ActivityEvent e) { Host.Engine.LetContinue(e.Pid, e.Created); Forget(e); }
     void Forget(ActivityEvent e)
     {
         foreach (var f in _frozen.Where(f => f.Pid == e.Pid && f.Created == e.Created).ToList()) _frozen.Remove(f);
