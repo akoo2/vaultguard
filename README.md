@@ -1,37 +1,108 @@
 # VaultGuard
 
-Keeps your browser logins, wallets, password managers and chat apps for the one app that owns them. An independent project inspired by the idea behind [antitheft](https://github.com/kinnector/antitheft); it shares no code with it.
+[![Tests](https://github.com/akoo2/vaultguard/actions/workflows/test.yml/badge.svg)](https://github.com/akoo2/vaultguard/actions/workflows/test.yml)
 
-**Status: early version.** Tested only as described under "Tests". Keep your antivirus on.
+**VaultGuard helps protect saved passwords, crypto wallets and chat logins on Windows from password stealers.** It holds any program that opens one of these files, checks who it is, and lets in only the app the file belongs to.
+
+> **Early version.** It is tested only with stand-in apps and made-up files, not yet with real browsers, wallets or malware. Use it next to your antivirus, never instead of it.
+
+![VaultGuard's Home page: strangers are blocked from two of three vaults](docs/images/home.png)
+
+## Why
+
+Password stealers don't need to break anything. Any program you run can normally read the files where your browser keeps its logins and cookies, copy them and leave within seconds. VaultGuard treats those files as **vaults**, each with one rightful owner.
 
 ## What it does
 
-- **Vault guard.** Holds any program that opens a vault file, checks who it is, then lets in the real app and refuses others. Starts in watch-only mode; you choose which vaults to block.
-- **File writes.** Shows which program is writing or wrote which file in your own folders and vaults. A program that writes a small file and closes it at once shows as unknown, because Windows doesn't say who changed a file.
-- **Theft pattern alert.** Freezes a program that reaches for several vaults within a minute, in vaults set to Block.
-- **Decoy files, clipboard guard, browser remote-control alert, startup list with undo, scan and quarantine, health check, and a "what to do if I was hacked" list.**
+| Feature | What you get |
+|---|---|
+| **Vault guard** | Refuses other programs that open a vault, and shows you who tried |
+| **File writes** | Shows which program is writing, or wrote, which file in your own folders and vaults |
+| **Theft alert** | Warns when a program reaches for three or more vaults within a minute. If one it opens is set to Block, the program is frozen until you decide |
+| **Decoy files** | Optional fake "seed phrase" and "passwords" files. A program that opens one gives itself away |
+| **Clipboard guard** | Warns when a copied crypto address is swapped, or when the clipboard holds a typical scam command |
+| **Browser alert** | Warns when a browser is started in the remote-control mode some stealers use |
+| **Startup list** | Shows what starts with Windows, warns about new entries, and can switch them off and back on |
+| **Scan and quarantine** | Asks your installed antivirus about a file and adds simple warning signs |
+| **Checkup** | Reads your Windows security settings and says what could be better. It changes nothing |
+| **I was hacked** | Seven steps to follow if something was stolen |
 
-Nothing is sent anywhere. Settings, the activity list and quarantine are in `%LOCALAPPDATA%\VaultGuard`.
+| File writes | Vaults |
+|---|---|
+| ![File writes: time, file, program and what it did](docs/images/file-writes.png) | ![Vaults: each app is off, watched only or blocked](docs/images/vaults.png) |
+| **Alert** | **Dark mode** |
+| ![Alert: a program acts like a password stealer and was frozen](docs/images/alert.png) | ![The Home page in dark mode](docs/images/home-dark.png) |
+
+*The programs and files in these pictures are made up. They come from the automatic tests.*
+
+## What it knows
+
+- **Browsers:** Google Chrome, Microsoft Edge, Brave, Vivaldi, Opera, Opera GX, Firefox
+- **Wallets:** Exodus, Electrum, Atomic Wallet, Guarda, Ledger, Bitcoin Core, Ethereum keystore
+- **Password managers:** Bitwarden, 1Password
+- **Messengers and games:** Discord, Telegram, Signal, Steam
+- **Developer keys:** SSH keys, and logins for AWS, Azure, Kubernetes and Docker
+
+You can also add your own files and folders.
+
+## Install
+
+There is no ready-made download yet, so you build it yourself. You need 64-bit Windows, [Git](https://git-scm.com) and the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+
+```powershell
+git clone https://github.com/akoo2/vaultguard
+cd vaultguard
+dotnet publish src/VaultGuard.App -c Release -o "$env:USERPROFILE\VaultGuard"
+& "$env:USERPROFILE\VaultGuard\VaultGuard.exe"
+```
+
+To update, choose **Exit and stop protecting** from the icon next to the clock. Then run `git pull` and the last two commands again.
+
+## Use
+
+1. **Start by watching.** At first VaultGuard blocks nothing. Use your apps as usual for a day or so, then look at **Vaults → Who opened them**.
+2. **Turn on blocking** on the Home page, or choose **Block** for single apps under **Vaults**.
+3. **Open each blocked app once** to check that it still works. If one doesn't, set it back to **Watch only**.
+4. **Check your backups.** Backup software can be refused as well while an app is closed.
+
+SSH keys and cloud logins stay on **Watch only** unless you block them yourself, because Git and other tools need to read them.
+
+**To remove it:** put back anything you want from quarantine, turn on again any startup programs you switched off, and turn off decoy files and **Start VaultGuard with Windows**. Exit it, then delete its folder and `%LOCALAPPDATA%\VaultGuard`.
 
 ## What it can't do
 
-- Stop malware that has administrator rights, or that hides inside your real browser.
-- Guard a file while its own app keeps it open. The tests confirm that another program can read it then. For Chrome-type browsers it still guards `Local State`, which holds the key to saved passwords.
-- Name a program that has higher rights than VaultGuard. While the vault's app is closed, unknown programs are refused. **That can include backup software, so check that your backups still work.**
-- Run next to another vault guard, such as antitheft, without conflicts. Each will see the other as a stranger. Use one at a time.
+- **Stop everything.** Malware with administrator rights, or hidden inside your real browser, gets past it.
+- **Guard files that are in use.** While an app keeps a file open, another program can read that file. For Chrome-type browsers, `Local State`, which holds the key to the saved passwords, was still guarded in the tests while the stand-in browser was running.
+- **Always name the writer.** A program that writes a small file and closes it at once shows as unknown, because Windows doesn't say who changed a file.
+- **Name programs with higher rights.** While the vault's own app is closed, programs it can't identify are refused.
+- **Work next to another vault guard,** such as antitheft. Each sees the other as a stranger, so use one at a time.
+
+## Privacy
+
+VaultGuard has no network code and no account. Its settings, lists and quarantine stay in `%LOCALAPPDATA%\VaultGuard`. When you scan a file, it is handed to the antivirus on your computer, which follows its own settings.
+
+## How it works
+
+VaultGuard runs without administrator rights and without a driver. It uses a Windows feature that pauses a program at the moment it opens a file, which leaves time to check who is asking. [How the guard works](docs/how-it-works.md) explains it step by step.
 
 ## Tests
 
-Tests use made-up vaults and a harmless pretend stealer, which has no network code and opens only fake files. They refuse to run on a normal PC.
+Every push runs the tests on GitHub's temporary Windows machines. The guard checks run on four machines at once, because timing problems don't show up every time.
 
-**Online:** every push runs them on GitHub's temporary Windows machines (`.github/workflows/test.yml`). The guard checks run on four machines, because timing problems don't show up every time.
+The tests use made-up vaults and a **harmless pretend stealer** (`tests/PretendStealer`). It has no network code, opens only labelled fake files in its own test folder, and refuses to run on a normal PC.
 
-**In Windows Sandbox:** set up, but not tried yet.
+You can also run them in Windows Sandbox. This is prepared but hasn't been tried yet:
 
-1. `powershell -ExecutionPolicy Bypass -File sandbox\Build.ps1` compiles everything and runs nothing.
-2. Open `sandbox\VaultGuardTest.wsb`. It tests, then closes itself.
+1. Run `powershell -ExecutionPolicy Bypass -File sandbox\Build.ps1`. It compiles everything and starts none of it.
+2. Open `sandbox\VaultGuardTest.wsb`.
 3. Read `sandbox\results\results.txt`.
 
-**Not tested yet:** real browsers, wallets and password managers; Windows 11; an account without administrator rights; the pop-up alerts, buttons and tray icon; finding real malware.
+**Not tested yet:** real browsers, wallets and password managers, Windows 11, an account without administrator rights, clicking through the buttons and alerts, the tray icon, and finding real malware.
 
-Needs the .NET 10 SDK to compile and the .NET 10 Desktop Runtime to run.
+## Help out
+
+Reports about real apps are the most useful, especially if a blocked app stops working. Open an [issue](https://github.com/akoo2/vaultguard/issues) with the app's name, its version and what happened. **Never attach vault files, passwords or seed phrases.**
+
+## Credits
+
+Inspired by the idea behind [antitheft](https://github.com/kinnector/antitheft). VaultGuard is an independent project and shares no code with it.
