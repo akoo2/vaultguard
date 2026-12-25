@@ -15,6 +15,8 @@ public partial class App : Application
     public Settings Settings { get; private set; } = null!;
     public ActivityLog Log { get; private set; } = null!;
     public GuardEngine Engine { get; private set; } = null!;
+    public WriteWatch Writes { get; private set; } = null!;
+    public JsonLog<FileWrite> WriteLog { get; private set; } = null!;
     public static new App Current => (App)Application.Current;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -32,11 +34,16 @@ public partial class App : Application
         Settings = VaultGuard.Settings.Load(Folders);
         Log = new ActivityLog(Folders.Data);
         Engine = new GuardEngine(Folders, Settings, Log);
+        WriteLog = new JsonLog<FileWrite>(Folders.Data, "writes.jsonl");
+        Writes = new WriteWatch(Folders, Settings, Engine, WriteLog);
 
         _window = new MainWindow();
         Engine.Activity += x => Dispatcher.BeginInvoke(() => _window.OnActivity(x));
         Engine.Problem += x => Dispatcher.BeginInvoke(() => _window.OnProblem(x));
         Engine.Start();
+        Writes.Added += x => Dispatcher.BeginInvoke(() => _window.OnWrite(x));
+        Writes.Problem += x => Dispatcher.BeginInvoke(() => _window.OnProblem(x));
+        Writes.Start(); // after the engine, so it knows the vault files
 
         MakeTray();
         if (!e.Args.Contains("--tray")) _window.Show();
@@ -68,9 +75,10 @@ public partial class App : Application
     {
         if (!_window!.SettleFrozen()) return;
         if (_tray != null) _tray.Visible = false;
+        Writes.Dispose();
         Engine.Dispose();
         Shutdown();
     }
 
-    protected override void OnSessionEnding(SessionEndingCancelEventArgs e) { Engine.Dispose(); base.OnSessionEnding(e); }
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e) { Writes.Dispose(); Engine.Dispose(); base.OnSessionEnding(e); }
 }

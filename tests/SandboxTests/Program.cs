@@ -327,11 +327,120 @@ void FeatureTests()
         p.Kill();
         return (found.Count == 1, $"found {found.Count}");
     });
+    WriteTests(Check);
     Check("The health check runs", () => { var h = HealthCheck.Run(); return (h.Count == 6, string.Join("; ", h.Select(x => $"{x.Name}={x.StateText}"))); });
     Check("INFO: does an antivirus answer in this Sandbox?", () =>
     {
         using var s = new Scanner();
         return (true, s.AskAntivirus("hello"u8.ToArray(), "hello.txt") is { } r ? "yes, says malware=" + r : "no antivirus answered");
+    });
+}
+
+/// Does the "File writes" page name the right program?
+void WriteTests(Action<string, Func<(bool, string)>> check)
+{
+    string writeHome = Root + "WriteHome", docs = Path.Combine(writeHome, "Documents");
+    string Show(IEnumerable<FileWrite> rows) => string.Join(" / ", rows.Take(5).Select(r => $"{r.FileName}: {r.ProgramText}, {r.StateText}, {r.SizeText}"));
+
+    (bool, string) Watch(Func<WriteWatch, ConcurrentQueue<FileWrite>, JsonLog<FileWrite>, (bool, string)> body)
+    {
+        if (Directory.Exists(writeHome)) Directory.Delete(writeHome, true);
+        Directory.CreateDirectory(docs);
+        var folders = UserFolders.At(writeHome);
+        var log = new JsonLog<FileWrite>(folders.Data, "writes.jsonl");
+        var rows = new ConcurrentQueue<FileWrite>();
+        var problems = new ConcurrentQueue<string>();
+        using var w = new WriteWatch(folders, Settings.Load(folders), null, log);
+        w.Added += rows.Enqueue;
+        w.Problem += problems.Enqueue;
+        w.Start();
+        var (ok, detail) = body(w, rows, log);
+        return (ok && problems.IsEmpty, detail + (problems.IsEmpty ? "" : " | problems: " + string.Join("; ", problems.Distinct())));
+    }
+
+    check("A program writing a file is named while it writes", () => Watch((_, rows, _) =>
+    {
+        var run = Task.Run(() => Run(thief, "write-slow", Path.Combine(docs, "report.docx")));
+        bool live = Until(() => rows.Any(r => r is { Program: "free-game.exe", State: WriteState.Writing }), 5000);
+        run.Wait();
+        bool done = Until(() => rows.All(r => r.State == WriteState.Done), 4000);
+        var row = rows.FirstOrDefault();
+        long real = new FileInfo(Path.Combine(docs, "report.docx")).Length;
+        return (live && done && rows.Count == 1 && row!.New && row.Size == real && row.ProgramPath.Equals(thief, StringComparison.OrdinalIgnoreCase), $"live={live} done={done} real size={real}; {Show(rows)}");
+    }));
+    check("Changing an existing file names the program", () => Watch((_, rows, _) =>
+    {
+        string f = Path.Combine(docs, "notes.txt");
+        File.WriteAllText(f, Label);
+        Until(() => !rows.IsEmpty, 3000);
+        Run(thief, "write-slow", f);
+        bool ok = Until(() => rows.Any(r => r.Program == "free-game.exe"), 3000);
+        return (ok, Show(rows));
+    }));
+    check("A download keeps its program when it gets its final name", () => Watch((_, rows, _) =>
+    {
+        Run(thief, "write-part", Path.Combine(docs, "movie.mp4"));
+        bool ok = Until(() => rows.Any(r => r is { FileName: "movie.mp4", Program: "free-game.exe" }), 3000);
+        return (ok && rows.Count == 1, Show(rows));
+    }));
+    check("Reading a file is not listed as writing", () => Watch((_, rows, _) =>
+    {
+        string f = Path.Combine(docs, "old.txt");
+        File.WriteAllText(f, Label);
+        Until(() => !rows.IsEmpty, 3000);
+        Run(thief, "read", f);
+        Thread.Sleep(1500);
+        return (rows.Count == 1 && !rows.Any(r => r.Program == "free-game.exe"), Show(rows));
+    }));
+    check("Finished writes are still listed after a restart", () => Watch((w, rows, log) =>
+    {
+        Run(thief, "write-slow", Path.Combine(docs, "kept.txt"));
+        w.Dispose();
+        var kept = log.Recent(10);
+        return (kept.Count == 1 && kept[0].Program == "free-game.exe", Show(kept));
+    }));
+    check("Quick writes never get a wrong name", () => Watch((_, rows, _) =>
+    {
+        string[] files = [.. Enumerable.Range(0, 40).Select(i => Path.Combine(docs, $"quick{i % 20}.txt"))]; // 20 new, then changed again
+        Run(thief, "write-fast", files);
+        Until(() => rows.Count >= 20, 4000);
+        Thread.Sleep(500);
+        var known = rows.Where(r => r.Known).ToList();
+        return (rows.Select(r => r.File).Distinct().Count() == 20 && known.All(r => r.Program == "free-game.exe"),
+            $"named {known.Count} of {rows.Count}; others: {string.Join(", ", known.Select(r => r.Program).Where(p => p != "free-game.exe").Distinct())}");
+    }));
+    check("Three thousand files at once are all listed, or the page says some are missing", () => Watch((w, rows, _) =>
+    {
+        for (int i = 0; i < 3000; i++) File.WriteAllText(Path.Combine(docs, $"f{i}.txt"), Label);
+        Until(() => rows.Count >= 3000, 20000);
+        return (rows.Count == 3000 || w.Missed > 0, $"{rows.Count} listed, missed reports: {w.Missed}");
+    }));
+    check("A change to a vault file names the real app", () =>
+    {
+        string key = Path.Combine(home, "AppData", "Local", "Google", "Chrome", "User Data", "Local State");
+        Directory.CreateDirectory(Path.GetDirectoryName(key)!);
+        var folders = UserFolders.At(home);
+        var settings = Settings.Load(folders);
+        settings.Modes["chrome"] = VaultMode.Block;
+        var details = new List<string>();
+        bool all = true;
+        foreach (var mode in (string[])["write-fast", "move", "replace"])
+        {
+            File.WriteAllText(key, Label);
+            using var engine = new GuardEngine(folders, settings, new ActivityLog(folders.Data));
+            var rows = new ConcurrentQueue<FileWrite>();
+            using var w = new WriteWatch(folders, settings, engine, new JsonLog<FileWrite>(folders.Data, "writes.jsonl"));
+            w.Added += rows.Enqueue;
+            engine.Start();
+            w.Start();
+            Until(() => engine.Coverage("chrome") is { Guarded: 1, Total: 1 }, 3000);
+            Thread.Sleep(1200);
+            string did = Run(chrome, mode, key)[0].Result;
+            bool ok = Until(() => rows.Any(r => r is { Program: "chrome.exe", VaultName: "Google Chrome" }), 3000);
+            all &= ok;
+            details.Add($"{mode} ({did}): {Show(rows)}");
+        }
+        return (all, string.Join(" | ", details));
     });
 }
 
@@ -351,6 +460,25 @@ void SeedForPictures()
     Run(chrome, "read", Path.Combine(profile, files[0]));
     Run(thief, "read", files.Select(f => Path.Combine(profile, f)).ToArray(), 3000);
     foreach (var p in Process.GetProcessesByName("free-game")) p.Kill();
+
+    // Some earlier writes, then a program that keeps writing while the pictures are taken.
+    string docs = Path.Combine(home, "Documents"), downloads = Path.Combine(home, "Downloads");
+    Directory.CreateDirectory(docs);
+    Directory.CreateDirectory(downloads);
+    using (var writes = new WriteWatch(folders, settings, engine, new JsonLog<FileWrite>(folders.Data, "writes.jsonl")))
+    {
+        writes.Start();
+        Run(chrome, "write-part", Path.Combine(downloads, "holiday photos.zip"));
+        Run(thief, "write-slow", Path.Combine(docs, "budget.xlsx"));
+        Run(chrome, "move", Path.Combine(profile, files[0]));
+        Run(thief, "write-fast", Path.Combine(docs, "notes.txt"));
+        Thread.Sleep(1000);
+    }
+    var scene = new ProcessStartInfo(thief) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
+    scene.ArgumentList.Add("write-scene");
+    scene.ArgumentList.Add(Root + @"out\scene.json");
+    for (int i = 1; i <= 12; i++) scene.ArgumentList.Add(Path.Combine(docs, $"export {i}.csv"));
+    Process.Start(scene);
 }
 
 // ---------------------------------------------------------------- helpers

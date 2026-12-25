@@ -1,10 +1,13 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -24,13 +27,16 @@ public partial class MainWindow : Window
 {
     const string AutoRun = @"Software\Microsoft\Windows\CurrentVersion\Run";
     static App Host => App.Current;
+    const int MostWrites = 2000, HomeRows = 5;
     readonly ObservableCollection<ActivityEvent> _activity = [], _alerts = [], _frozen = [];
+    readonly ObservableCollection<FileWrite> _writes = [], _latest = [];
+    readonly ICollectionView _shownWrites;
     readonly ClipboardJudge _clipboard = new();
     readonly BrowserWatch _browsers = new();
     readonly StartupMonitor _startup;
     readonly Quarantine _quarantine;
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(2) };
-    int _ticks;
+    int _ticks, _folderTicks;
     bool _checking;
 
     public MainWindow()
@@ -43,7 +49,13 @@ public partial class MainWindow : Window
             _activity.Insert(0, e);
             if (e.Severity != Severity.Info && DateTime.Now - e.Time < TimeSpan.FromDays(1)) _alerts.Insert(0, e);
         }
-        while (_alerts.Count > 10) _alerts.RemoveAt(_alerts.Count - 1);
+        while (_alerts.Count > HomeRows) _alerts.RemoveAt(_alerts.Count - 1);
+        foreach (var w in Host.WriteLog.Recent(500)) { w.State = WriteState.Done; _writes.Insert(0, w); }
+        foreach (var w in _writes.Take(HomeRows)) _latest.Add(w);
+        _shownWrites = CollectionViewSource.GetDefaultView(_writes);
+        _shownWrites.Filter = o => o is FileWrite w && (OnlyNow.IsChecked != true || w.State != WriteState.Done) && w.Matches(WriteSearch.Text.Trim());
+        WriteList.ItemsSource = _shownWrites;
+        RecentWrites.ItemsSource = _latest;
         ActivityList.ItemsSource = _activity;
         RecentAlerts.ItemsSource = _alerts;
         FrozenList.ItemsSource = _frozen;
@@ -58,6 +70,7 @@ public partial class MainWindow : Window
             "7. Run a full scan and a Microsoft Defender Offline scan. The safest fix is to reinstall Windows.",
         };
         var s = Host.Settings;
+        (SetWrites.IsChecked, SetAppData.IsChecked) = (s.WatchWrites, s.WatchAppData);
         (SetFreeze.IsChecked, SetClipboard.IsChecked, SetBrowser.IsChecked, SetStartup.IsChecked, SetDecoys.IsChecked) =
             (s.FreezeOnTheftPattern, s.ClipboardGuard, s.BrowserGuard, s.StartupMonitor, s.DecoysOn);
         using (var run = Registry.CurrentUser.OpenSubKey(AutoRun)) SetAutoStart.IsChecked = run?.GetValue("VaultGuard") != null;
@@ -79,10 +92,12 @@ public partial class MainWindow : Window
     async Task Tick()
     {
         RefreshHome();
+        if (OnlyNow.IsChecked == true && WriteList.IsVisible && WriteList.SelectedItem is null) _shownWrites.Refresh();
         if (_checking) return;
         _checking = true;
         try
         {
+            if (++_folderTicks % 15 == 0) await Task.Run(Host.Writes.Refresh); // new vault files, folders that came or went
             bool startup = Host.Settings.StartupMonitor && _ticks++ % 8 == 0, browsers = Host.Settings.BrowserGuard;
             var (events, entries) = await Task.Run(() => (browsers ? _browsers.Check() : [], startup ? _startup.FindNew().Select(e => (e, StartupMonitor.Signs(e))).ToList() : []));
             foreach (var e in events) { Host.Log.Add(e); OnActivity(e); }
@@ -99,7 +114,7 @@ public partial class MainWindow : Window
         while (_activity.Count > 500) _activity.RemoveAt(_activity.Count - 1);
         if (e.Severity == Severity.Info) return;
         _alerts.Insert(0, e);
-        while (_alerts.Count > 10) _alerts.RemoveAt(_alerts.Count - 1);
+        while (_alerts.Count > HomeRows) _alerts.RemoveAt(_alerts.Count - 1);
         if (e.Outcome == Outcome.Frozen && !_frozen.Any(f => f.Pid == e.Pid && f.Created == e.Created)) _frozen.Add(e);
         RefreshHome();
         if (e.Outcome is Outcome.AllowedOwner) return;
@@ -128,6 +143,47 @@ public partial class MainWindow : Window
             e.Severity == Severity.Critical ? (e.ReasonText.StartsWith("Reached") || e.ReasonText.StartsWith("Opened a decoy") ? $"{e.Program} acts like a password stealer" : $"{e.Program} may have read {e.VaultName}") : $"{e.Program} tried to open {e.VaultName}", did, details, [.. buttons]));
     }
 
+    public void OnWrite(FileWrite w)
+    {
+        _writes.Insert(0, w);
+        while (_writes.Count > MostWrites) _writes.RemoveAt(_writes.Count - 1);
+        _latest.Insert(0, w);
+        while (_latest.Count > HomeRows) _latest.RemoveAt(_latest.Count - 1);
+        RefreshWrites();
+    }
+
+    void RefreshWrites()
+    {
+        var roots = Host.Writes.Roots;
+        WritesDetail.Text = !Host.Settings.WatchWrites ? "Switched off. You can turn it on in Settings."
+            : $"Which program wrote which file, newest first. Watching {string.Join(", ", roots.Select(Path.GetFileName))} and your vault files."
+              + (Host.Writes.Missed > 0 ? " So much changed at once that some writes are missing." : "");
+        WriteSearchHint.Visibility = WriteSearch.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        WritesEmpty.Visibility = _shownWrites.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
+        WritesEmpty.Text = _writes.Count == 0 ? "No writes seen yet. New ones appear here by themselves." : "No writes match.";
+        NoWrites.Visibility = _latest.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        NoWrites.Text = Host.Settings.WatchWrites ? "None seen yet." : "Switched off in Settings.";
+    }
+
+    void OnFilterWrites(object s, RoutedEventArgs e) { if (!IsInitialized) return; _shownWrites.Refresh(); RefreshWrites(); }
+    void OnSeeWrites(object s, RoutedEventArgs e) => Tabs.SelectedIndex = 1;
+    void OnClearWrites(object s, RoutedEventArgs e)
+    {
+        if (MessageBox.Show("Clear the list of file writes? The files themselves stay as they are.", "VaultGuard", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+        Host.WriteLog.Clear();
+        _writes.Clear();
+        _latest.Clear();
+        RefreshWrites();
+    }
+    void OnShowFile(object s, RoutedEventArgs e) => ShowInExplorer(Item<FileWrite>(s).File);
+    void OnShowProgram(object s, RoutedEventArgs e) => ShowInExplorer(Item<FileWrite>(s).ProgramPath);
+
+    static void ShowInExplorer(string path)
+    {
+        if (!File.Exists(path)) { MessageBox.Show(path.Length == 0 ? "VaultGuard doesn't know which program it was." : "It isn't there any more:\n" + path, "VaultGuard"); return; }
+        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\""))?.Dispose();
+    }
+
     public void OnProblem(string message) => StatusDetail.ToolTip = "Last problem: " + message;
 
     void RefreshHome()
@@ -138,6 +194,11 @@ public partial class MainWindow : Window
         var (guarded, total) = found.Aggregate((0, 0), (a, v) => { var c = Host.Engine.Coverage(v.Id); return (a.Item1 + c.Guarded, a.Item2 + c.Total); });
         StatusDetail.Text = found.Count == 0 ? "VaultGuard didn't find a browser, wallet or messenger it knows. You can add your own files under Vaults."
             : $"{guarded} of {total} files are guarded right now. Files an app has open can't be guarded until it closes them.";
+        Dot.Fill = new SolidColorBrush(found.Count == 0 ? Color.FromRgb(140, 140, 140) : blocking == 0 ? Color.FromRgb(217, 119, 6) : Color.FromRgb(22, 163, 74));
+        WatchAll.Visibility = blocking > 0 ? Visibility.Visible : Visibility.Collapsed;
+        BlockAll.Visibility = blocking < found.Count(v => !v.SharedByTools) ? Visibility.Visible : Visibility.Collapsed;
+        NoActivity.Visibility = _activity.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        RefreshWrites();
         BlockAll.IsEnabled = found.Any(v => !v.SharedByTools && Host.Settings.ModeOf(v.Id) == VaultMode.Watch);
         NoAlerts.Visibility = _alerts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         FrozenPanel.Visibility = _frozen.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -174,17 +235,21 @@ public partial class MainWindow : Window
 
     static T Item<T>(object sender) => (T)((FrameworkElement)sender).DataContext;
 
-    void OnTab(object s, SelectionChangedEventArgs e) { if (e.OriginalSource == Tabs && IsInitialized) LoadTab(); }
+    void OnTab(object s, SelectionChangedEventArgs e) { if (e.OriginalSource is TabControl && IsInitialized) LoadTab(); }
 
     async void LoadTab()
     {
-        switch ((Tabs.SelectedItem as TabItem)?.Header as string)
+        string? page = (Tabs.SelectedItem as TabItem)?.Header as string;
+        if (page == "Vaults") page = (VaultTabs.SelectedItem as TabItem)?.Header as string;
+        if (page == "Checkup") page = (CheckTabs.SelectedItem as TabItem)?.Header as string;
+        switch (page)
         {
-            case "Vaults": LoadVaults(); break;
+            case "Protected apps": LoadVaults(); break;
             case "Startup": await LoadStartup(); break;
             case "Scan": if (ScanList.ItemsSource is null) LoadQuarantine(); break;
-            case "Health check": HealthList.ItemsSource = await Task.Run(HealthCheck.Run); break;
+            case "Windows settings": HealthList.ItemsSource = await Task.Run(HealthCheck.Run); break;
             case "Settings":
+                FolderList.ItemsSource = Host.Settings.WriteFolders.ToList();
                 lock (Host.Settings.Trust) TrustList.ItemsSource = Host.Settings.Trust.Where(t => t.ExpiresUtc is null || t.ExpiresUtc > DateTime.UtcNow).ToList();
                 NoTrust.Visibility = TrustList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 break;
@@ -308,6 +373,32 @@ public partial class MainWindow : Window
         set.Save();
     }
 
+    async void OnWriteSetting(object s, RoutedEventArgs e)
+    {
+        (Host.Settings.WatchWrites, Host.Settings.WatchAppData) = (SetWrites.IsChecked == true, SetAppData.IsChecked == true);
+        await ApplyWriteSettings();
+    }
+    async void OnAddWriteFolder(object s, RoutedEventArgs e)
+    {
+        var d = new OpenFolderDialog { Title = "Choose a folder to watch" };
+        if (d.ShowDialog(this) != true || Host.Settings.WriteFolders.Contains(d.FolderName, StringComparer.OrdinalIgnoreCase)) return;
+        Host.Settings.WriteFolders = [.. Host.Settings.WriteFolders, d.FolderName];
+        await ApplyWriteSettings();
+    }
+    async void OnRemoveFolder(object s, RoutedEventArgs e)
+    {
+        string folder = Item<string>(s);
+        Host.Settings.WriteFolders = [.. Host.Settings.WriteFolders.Where(f => f != folder)];
+        await ApplyWriteSettings();
+    }
+    async Task ApplyWriteSettings()
+    {
+        Host.Settings.Save();
+        await Task.Run(Host.Writes.Refresh);
+        LoadTab();
+        RefreshWrites();
+    }
+
     void OnDecoys(object s, RoutedEventArgs e)
     {
         Host.Settings.DecoysOn = SetDecoys.IsChecked == true;
@@ -354,22 +445,50 @@ public partial class MainWindow : Window
             warning.Original is { } old ? [new("Put my address back", () => { _clipboard.Expect(old); Clipboard.SetText(old); })] : [new("Clear the clipboard", Clipboard.Clear)]));
     }
 
-    // ---- Used by the Sandbox test to show what each page looks like ----
+    // ---- Used by the online tests to show what each page looks like ----
 
     public async Task SaveScreenshots(string folder)
     {
         Directory.CreateDirectory(folder);
-        foreach (TabItem tab in Tabs.Items)
+        int n = 0;
+        void Save(FrameworkElement what, string name)
         {
-            Tabs.SelectedItem = tab;
-            await Task.Delay(900);
-            var image = new RenderTargetBitmap((int)ActualWidth, (int)ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
-            image.Render(this);
+            var image = new RenderTargetBitmap((int)what.ActualWidth, (int)what.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+            image.Render(what);
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(image));
-            using var file = File.Create(Path.Combine(folder, $"{Tabs.Items.IndexOf(tab)} {tab.Header}.png"));
+            using var file = File.Create(Path.Combine(folder, $"{n++:00} {name}.png"));
             png.Save(file);
         }
+        async Task Pages(string suffix)
+        {
+            foreach (TabItem tab in Tabs.Items)
+            {
+                Tabs.SelectedItem = tab;
+                TabControl? inner = (string)tab.Header switch { "Vaults" => VaultTabs, "Checkup" => CheckTabs, _ => null };
+                foreach (TabItem? part in inner?.Items.Cast<TabItem?>() ?? [null])
+                {
+                    if (part != null) inner!.SelectedItem = part;
+                    await Task.Delay(900);
+                    Save(this, (part ?? tab).Header + suffix);
+                }
+                if ((string)tab.Header != "File writes") continue;
+                WriteList.SelectedItem = _writes.FirstOrDefault(w => w.Known);
+                await Task.Delay(500);
+                Save(this, "File writes, details" + suffix);
+                WriteList.SelectedItem = null;
+            }
+        }
+        await Task.Delay(4000); // time to see some live writes
+        await Pages("");
+        AlertWindow.Raise(new("sample", true, "free-game.exe acts like a password stealer", "VaultGuard froze it. Decide what happens next.",
+            "C:\\SandboxTest\\Downloads\\free-game\\free-game.exe\nPublisher: Not signed", [new("End program", () => { }), new("Let it continue", () => { })]));
+        await Task.Delay(900);
+        if (AlertWindow.Open is { } alert) { Save(alert, "Alert"); alert.Close(); }
+#pragma warning disable WPF0001 // choosing dark in code is marked as experimental
+        App.Current.ThemeMode = ThemeMode.Dark;
+#pragma warning restore WPF0001
+        await Pages(", dark");
         Host.Quit();
     }
 }

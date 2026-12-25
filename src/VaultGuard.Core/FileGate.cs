@@ -107,18 +107,7 @@ public sealed unsafe class FileGate : IDisposable
     public void NoteBusy() => FailedTries++;
 
     /// <summary>Which programs have this file open right now. Asking disturbs nobody, unlike trying to open it.</summary>
-    public unsafe List<int> Users()
-    {
-        const uint ReadAttributes = 0x80, ShareAll = 7, OpenExisting = 3;
-        using var h = Native.CreateFileW(FilePath, ReadAttributes, ShareAll, 0, OpenExisting, 0, 0);
-        if (h.IsInvalid) return [];
-        long* status = stackalloc long[2];
-        long* list = stackalloc long[65]; // count, then process numbers
-        if (Native.NtQueryInformationFile(h, status, list, 65 * 8, 47) != 0) return [];
-        var users = new List<int>();
-        for (int i = 0; i < Math.Min(64, *(int*)list); i++) if (list[i + 1] != Environment.ProcessId) users.Add((int)list[i + 1]);
-        return users;
-    }
+    public List<int> Users() => OpenFiles.Of(FilePath).Pids;
 
     /// <summary>Turns away everyone who is waiting and stays on guard. Returns false if it had to let go of the file.</summary>
     /// <param name="stillWaiting">Whether a refused program has yet to notice. Locking before it does would stop it again.</param>

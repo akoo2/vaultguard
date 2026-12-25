@@ -6,11 +6,22 @@ namespace VaultGuard;
 /// <summary>Where the user's folders are. Tests point this at a made-up profile.</summary>
 public sealed record UserFolders(string Local, string Roaming, string Profile, string Data)
 {
+    /// <summary>Where people keep their own files, plus the folder that starts programs with Windows.</summary>
+    public string[] Personal { get; init; } =
+        [.. ((string[])["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"]).Select(f => Path.Combine(Profile, f)),
+         Path.Combine(Roaming, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")];
+
     public static UserFolders Real()
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return new(local, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Path.Combine(local, "VaultGuard"));
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Path.Combine(local, "VaultGuard"))
+        {
+            // Asked from Windows, because OneDrive may have moved them.
+            Personal = [.. new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.MyDocuments, Environment.SpecialFolder.MyPictures,
+                    Environment.SpecialFolder.MyMusic, Environment.SpecialFolder.MyVideos, Environment.SpecialFolder.Startup }
+                .Select(Environment.GetFolderPath).Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")).Where(f => f.Length > 0)]
+        };
     }
 
     public static UserFolders At(string home) =>
@@ -32,6 +43,9 @@ public sealed class Settings
     public bool ClipboardGuard { get; set; } = true;
     public bool BrowserGuard { get; set; } = true;
     public bool StartupMonitor { get; set; } = true;
+    public bool WatchWrites { get; set; } = true;
+    public bool WatchAppData { get; set; }
+    public List<string> WriteFolders { get; set; } = [];
     public List<string>? KnownStartup { get; set; }
     public List<StartupEntry> DisabledStartup { get; set; } = [];
 
@@ -63,14 +77,16 @@ public sealed class Settings
     }
 }
 
-/// <summary>One JSON line per event, kept on this computer only.</summary>
-public sealed class ActivityLog(string folder)
+public sealed class ActivityLog(string folder) : JsonLog<ActivityEvent>(folder, "activity.jsonl");
+
+/// <summary>One JSON line per entry, kept on this computer only.</summary>
+public class JsonLog<T>(string folder, string fileName) where T : class
 {
     static readonly JsonSerializerOptions Json = new() { Converters = { new JsonStringEnumConverter() } };
     readonly Lock _lock = new();
-    string FilePath => Path.Combine(folder, "activity.jsonl");
+    string FilePath => Path.Combine(folder, fileName);
 
-    public void Add(ActivityEvent e)
+    public void Add(T e)
     {
         lock (_lock)
         {
@@ -81,15 +97,20 @@ public sealed class ActivityLog(string folder)
         }
     }
 
-    public List<ActivityEvent> Recent(int count)
+    public List<T> Recent(int count)
     {
         lock (_lock)
         {
             if (!File.Exists(FilePath)) return [];
-            var list = new List<ActivityEvent>();
+            var list = new List<T>();
             foreach (var line in File.ReadLines(FilePath).TakeLast(count))
-                try { if (JsonSerializer.Deserialize<ActivityEvent>(line, Json) is { } e) list.Add(e); } catch (JsonException) { }
+                try { if (JsonSerializer.Deserialize<T>(line, Json) is { } e) list.Add(e); } catch (JsonException) { }
             return list;
         }
+    }
+
+    public void Clear()
+    {
+        lock (_lock) { File.Delete(FilePath); File.Delete(FilePath + ".old"); }
     }
 }

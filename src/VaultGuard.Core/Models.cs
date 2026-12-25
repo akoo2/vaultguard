@@ -37,6 +37,12 @@ public sealed record ActivityEvent
     public double Milliseconds { get; init; }
     public string ReasonText => string.Join("; ", Reasons);
     public string FileName => Path.GetFileName(File);
+    public string When => Text.When(Time);
+    public string PublisherText => ProgramPath.Length == 0 ? "" : Signer;
+    public string Details => string.Join("\n", new[]
+    {
+        ReasonText, File.Length > 0 ? "File: " + File : "", ProgramPath.Length > 0 ? "Program: " + ProgramPath : "", StartedBy.Length > 0 ? "Started by: " + StartedBy : ""
+    }.Where(x => x.Length > 0));
     public string OutcomeText => Outcome switch
     {
         Outcome.AllowedOwner => "Allowed (its own app)",

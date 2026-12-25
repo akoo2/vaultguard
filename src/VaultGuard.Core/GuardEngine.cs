@@ -51,6 +51,13 @@ public sealed class GuardEngine : IDisposable
     }
 
     public IReadOnlyList<Vault> Vaults => _vaults;
+    public IEnumerable<(string File, Vault Vault)> GuardedFiles => _gates.Values.Select(g => (g.FilePath, g.Vault));
+    public string? VaultOf(string file) => _gates.TryGetValue(file, out var g) ? g.Vault.Name : null;
+
+    readonly ConcurrentDictionary<string, (ProgramIdentity Who, DateTime Time)> _lastIn = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The only program let into this file in the last few seconds, or null if there were several or none.</summary>
+    public ProgramIdentity? LastIn(string file) =>
+        _lastIn.TryGetValue(file, out var x) && DateTime.UtcNow - x.Time < TimeSpan.FromSeconds(5) ? x.Who : null;
     public (int Guarded, int Total) Coverage(string vaultId)
     {
         var mine = _gates.Values.Where(g => g.Vault.Id == vaultId).ToList();
@@ -254,6 +261,11 @@ public sealed class GuardEngine : IDisposable
         }
         else gate.Release(TimeSpan.FromMilliseconds(100));
         double ms = clock.Elapsed.TotalMilliseconds;
+        if (!refuse)
+        {
+            var inside = owners.Select(o => o.Who).Concat(trusted).Concat(strangers.Where(s => mode != VaultMode.Block || gotIn.Contains(s.Pid))).ToList();
+            if (inside.Count == 1 && likely.Count == 0) _lastIn[gate.FilePath] = (inside[0], DateTime.UtcNow); else _lastIn.TryRemove(gate.FilePath, out _);
+        }
 
         foreach (var (who, note) in owners) Report(gate, who, Outcome.AllowedOwner, note is null ? Severity.Info : Severity.Warning, note is null ? [] : [note], ms);
         foreach (var who in trusted) Report(gate, who, Outcome.AllowedTrusted, Severity.Info, [], ms);

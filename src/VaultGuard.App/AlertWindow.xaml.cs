@@ -13,6 +13,7 @@ public partial class AlertWindow : Window
     static readonly Queue<Alert> Waiting = new();
     static readonly Dictionary<string, DateTime> Shown = [];
     static AlertWindow? _open;
+    public static AlertWindow? Open => _open;
 
     AlertWindow(Alert a)
     {

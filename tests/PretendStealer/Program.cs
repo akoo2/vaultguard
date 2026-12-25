@@ -1,7 +1,7 @@
 // A HARMLESS stand-in for a password stealer, used to test VaultGuard.
 //
 //  * Runs only on a throwaway machine (Windows Sandbox or a GitHub-hosted runner), and only when the test's marker file exists.
-//  * Opens only files under C:\SandboxTest that begin with the fake-data label.
+//  * Opens only files under C:\SandboxTest that begin with the fake-data label, and writes only made-up files there.
 //  * Has no network code, decrypts nothing, hides nothing and never installs itself.
 //  * Reports whether each open worked. It never prints file contents.
 using System.Diagnostics;
@@ -45,6 +45,14 @@ static string Read(string file)
     return Encoding.ASCII.GetString(head) == Label ? "READ" : "NOT-FAKE-DATA";
 }
 
+static void Grow(string file, int ms)
+{
+    var clock = Stopwatch.StartNew();
+    var chunk = Encoding.ASCII.GetBytes(Label + new string('.', 200_000));
+    using var s = new FileStream(file, FileMode.Create, FileAccess.Write, FileShare.Read);
+    while (clock.ElapsedMilliseconds < ms) { s.Write(chunk); s.Flush(); Thread.Sleep(50); }
+}
+
 static string Try(string mode, string file)
 {
     string scratch = Path.Combine(Root, "staging", Guid.NewGuid().ToString("N"));
@@ -75,6 +83,15 @@ static string Try(string mode, string file)
             Thread.Sleep(3500);
             return "HELD";
         }
+        case "write-slow": // a download or a large save: keeps the file open while it grows
+            Grow(file, 1500);
+            return "WRITTEN";
+        case "write-part": // like a browser: a temporary name first, the real name at the end
+            Grow(file + ".part", 600);
+            File.Move(file + ".part", file, true);
+            return "WRITTEN";
+        case "write-fast": File.WriteAllText(file, Label + " quick"); return "WRITTEN";
+        case "write-scene": Grow(file, 4000); return "WRITTEN"; // something to see in the pictures
         case "wait": Thread.Sleep(3000); return "WAITED"; // starts, but opens nothing
         default: return "UNKNOWN-MODE";
     }
