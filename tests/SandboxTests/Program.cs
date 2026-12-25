@@ -22,6 +22,7 @@ string thief = Install(Root + @"Downloads\free-game", "free-game.exe");
 string impostor = Install(Root + @"Temp", "chrome.exe");
 string chrome = Install(@"C:\Program Files\Google\Chrome\Application", "chrome.exe");
 
+if (groups.Contains("Cancel")) CancelTests();
 if (groups.Contains("Guard")) GuardTests();
 if (groups.Contains("Features")) FeatureTests();
 
@@ -30,6 +31,61 @@ File.WriteAllLines(@"C:\Results\results.txt", results.Select(Line).Append($"{res
 File.WriteAllText(@"C:\Results\results.json", JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
 if (groups.Contains("Features")) SeedForPictures();
 return results.Count > 0 && results.All(r => r.Ok) ? 0 : 1;
+
+// ---------------------------------------------------------------- turning away strangers queued beside the real app
+
+void CancelTests()
+{
+    string file = Path.Combine(home, "queue.txt");
+    Directory.CreateDirectory(home);
+    foreach (int way in (int[])[0, 1, 2])
+        for (int round = 1; round <= 4; round++)
+        {
+            File.WriteAllText(file, Label + " queue");
+            OpenerFinder.Way = way;
+            using var arrived = new ManualResetEventSlim();
+            bool answer = false;
+            FileGate gate = null!;
+            gate = new FileGate(file, new Vault { Id = "test", Name = "Test", Category = "", FindFiles = () => [] }, _ => { if (Volatile.Read(ref answer)) gate.Refuse(() => false); else arrived.Set(); });
+            bool armed = gate.TryArm();
+            var thieves = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "loop", file))).ToArray();
+            arrived.Wait(5000);
+            Until(() => OpenerFinder.Find(file, gate.Id).Count(o => o.Confirmed) >= 5, 2000);
+            var app = Task.Run(() => Run(chrome, "read", file));
+            bool Queued(Opener o) => o.Confirmed && Programs.PathOf(o.Pid) == chrome;
+            Until(() => OpenerFinder.Find(file, gate.Id).Any(Queued), 2000);
+            var processes = OpenerFinder.Processes();
+            var strangers = OpenerFinder.Find(file, gate.Id).Where(o => o.Confirmed && !Queued(o)).ToList();
+            foreach (var o in strangers) Programs.Freeze(o.Pid, processes[o.Pid].Created);
+            string States() => string.Join(",", strangers.Select(o => { try { using var p = Process.GetProcessById(o.Pid); var t = p.Threads.Cast<ProcessThread>().First(t => t.Id == o.Threads[0]); return $"{t.ThreadState}/{(t.ThreadState == System.Diagnostics.ThreadState.Wait ? t.WaitReason : "")}"; } catch (Exception e) { return e.GetType().Name; } }).Distinct());
+            string before = States();
+            var clock = Stopwatch.StartNew();
+            int looks = 0, left = 0;
+            var trail = new List<int>();
+            while (true)
+            {
+                var now = OpenerFinder.Find(file, gate.Id).Where(o => o.Confirmed && !Queued(o)).ToList();
+                left = now.Count;
+                if (trail.Count < 12) trail.Add(left);
+                if (left == 0 || clock.ElapsedMilliseconds > 600) break;
+                looks++;
+                foreach (var o in now) OpenerFinder.Cancel(o, processes[o.Pid].Created);
+            }
+            double ms = clock.Elapsed.TotalMilliseconds;
+            string after = States();
+            gate.Release(TimeSpan.Zero);
+            string real = app.Result[0].Result;
+            var users = gate.Users();
+            Volatile.Write(ref answer, true);
+            bool again = Until(gate.TryArm, 500);
+            foreach (var o in strangers) Programs.Unfreeze(o.Pid, processes[o.Pid].Created);
+            Task.WaitAll(thieves);
+            string got = string.Join(",", thieves.Select(t => t.Result[0].Result));
+            gate.Dispose();
+            Add(new("Cancel", $"Way {way}, round {round}", left == 0 && real == "READ" && !got.Contains("READ"),
+                $"armed {armed}; queued {strangers.Count}; left {left} after {looks} looks, {ms:0.0} ms; trail {string.Join(" ", trail)}; app {real}; thieves {got}; still open by {users.Count}; locked again {again}; state {before} -> {after}"));
+        }
+}
 
 // ---------------------------------------------------------------- vault guard
 

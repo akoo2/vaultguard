@@ -123,6 +123,7 @@ public static unsafe class OpenerFinder
     {
         foreach (int id in opener.Threads)
         {
+            if (Way != 0 && Busy.TryGetValue(id, out var old) && old.IsAlive) { Nudge(old, opener.Pid, created); continue; }
             // Its own thread, because the shared ones can all be busy just when several programs ask at once.
             var helper = new Thread(() =>
             {
@@ -131,9 +132,18 @@ public static unsafe class OpenerFinder
                 Native.CancelSynchronousIo(thread);
                 Native.CloseHandle(thread);
             }) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
+            Busy[id] = helper;
             helper.Start();
-            Programs.WhileRunning(opener.Pid, created, () => helper.Join(50));
+            if (Way == 0) Programs.WhileRunning(opener.Pid, created, () => helper.Join(50)); else Nudge(helper, opener.Pid, created);
         }
+    }
+
+    public static int Way; // experiment
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Thread> Busy = new();
+    static void Nudge(Thread helper, int pid, long created)
+    {
+        if (helper.Join(1) || Way == 1) return;
+        for (int i = 0; i < 40 && helper.IsAlive; i++) Programs.WhileRunning(pid, created, () => { });
     }
 
     /// <summary>A program told to pause can still be finishing a system call; this waits a moment until it is really still.</summary>

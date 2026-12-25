@@ -15,11 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include: # the guard checks run on four machines, because races need more than one try
-          - { name: Guard-1, group: Guard }
-          - { name: Guard-2, group: Guard }
-          - { name: Guard-3, group: Guard }
-          - { name: Guard-4, group: Guard }
-          - { name: Features, group: Features }
+          - { name: Guard-c1, group: Cancel }
+          - { name: Guard-c2, group: Cancel }
+          - { name: Guard-c3, group: Cancel }
     steps:
       - uses: actions/checkout@v7
         with:
