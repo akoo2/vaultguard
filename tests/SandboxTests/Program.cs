@@ -83,8 +83,8 @@ void GuardTests()
     (bool, string) Expect(string expected, string exe, string mode, string file, ConcurrentQueue<ActivityEvent> events)
     {
         var a = Run(exe, mode, file);
-        string got = a is null ? "NO ANSWER" : $"{a[0].Result} in {a[0].Ms} ms";
-        return (a?[0].Result == expected, $"{got}; log: {Log(events)}");
+        string got = $"{a[0].Result} in {a[0].Ms} ms";
+        return (a[0].Result == expected, $"{got}; log: {Log(events)}");
     }
 
     Case("A stranger is refused a plain read", VaultMode.Block, (_, ev, _) => Expect("REFUSED", thief, "read", key, ev));
@@ -107,7 +107,7 @@ void GuardTests()
     {
         var tasks = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "loop", key))).ToArray();
         Task.WaitAll(tasks);
-        var got = tasks.Select(t => t.Result?[0].Result ?? "NO ANSWER").ToList();
+        var got = tasks.Select(t => t.Result[0].Result).ToList();
         return (got.All(x => x == "REFUSED"), string.Join(",", got));
     });
 
@@ -132,17 +132,18 @@ void GuardTests()
             var t = Task.Run(() => Run(thief, "loop", key));
             if (!Until(() => ev.Any(e => e.Program == "free-game.exe"), 5000)) return (false, "the thief never tried");
             var o = Run(chrome, "own-loop", key);
-            string app = o?[0].Result ?? "NO ANSWER", stolen = t.Result?[0].Result ?? "NO ANSWER";
-            return (app == "READ" && stolen == "REFUSED", $"real app: {app} in {o?[0].Ms} ms; thief: {stolen} in {t.Result?[0].Ms} ms");
+            string app = o[0].Result, stolen = t.Result[0].Result;
+            return (app == "READ" && stolen == "REFUSED", $"real app: {app} in {o[0].Ms} ms; thief: {stolen} in {t.Result[0].Ms} ms; log: {Log(ev)}");
         });
     Case("Five thieves hammering at once can't get the real app refused", VaultMode.Block, (_, ev, _) =>
     {
         var thieves = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "loop", key))).ToArray();
-        Until(() => ev.Any(e => e.Program == "free-game.exe"), 5000);
+        // All five must have been refused once; a brand-new thief is measured separately below.
+        if (!Until(() => ev.Where(e => e.Program == "free-game.exe").Select(e => e.Pid).Distinct().Count() == 5, 2500)) return (false, "not all five tried in time: " + Log(ev));
         var o = Run(chrome, "own-loop", key);
         Task.WaitAll(thieves);
-        string got = string.Join(",", thieves.Select(t => t.Result?[0].Result ?? "FROZEN"));
-        return (o?[0].Result == "READ" && !got.Contains("READ"), $"real app: {o?[0].Result ?? "NO ANSWER"} in {o?[0].Ms} ms; thieves: {got}");
+        string got = string.Join(",", thieves.Select(t => t.Result[0].Result));
+        return (o[0].Result == "READ" && thieves.All(t => t.Result[0].Result == "REFUSED"), $"real app: {o[0].Result} in {o[0].Ms} ms; thieves: {got}");
     });
     Case("The real app opens its file 300 times in a row without one failure", VaultMode.Block, (_, ev, _) => Expect("READ", chrome, "own-burst", key, ev));
     Case("The same burst works while a thief hammers the file", VaultMode.Block, (_, ev, _) =>
@@ -150,7 +151,7 @@ void GuardTests()
         var t = Task.Run(() => Run(thief, "loop", key));
         Until(() => ev.Any(e => e.Program == "free-game.exe"), 5000);
         var o = Run(chrome, "own-burst", key);
-        return (o?[0].Result == "READ", $"real app: {o?[0].Result ?? "NO ANSWER"} in {o?[0].Ms} ms; thief: {t.Result?[0].Result ?? "NO ANSWER"}");
+        return (o[0].Result == "READ", $"real app: {o[0].Result} in {o[0].Ms} ms; thief: {t.Result[0].Result}");
     });
     Case("KNOWN LIMIT: a brand-new thief arriving in the same instant as the real app", VaultMode.Block, (_, ev, _) =>
     {
@@ -160,8 +161,8 @@ void GuardTests()
         {
             var owner = Task.Run(() => Run(chrome, "read", key));
             var a = Run(thief, "read", key);
-            if (a?[0].Result == "READ") got++;
-            answers.Add($"{a?[0].Result ?? "NO ANSWER"}/{owner.Result?[0].Result ?? "NO ANSWER"}");
+            if (a[0].Result == "READ") got++;
+            answers.Add($"{a[0].Result}/{owner.Result[0].Result}");
         }
         return (answers.All(x => x.EndsWith("/READ")), $"got in {got} of 8 times (thief/real app: {string.Join(" ", answers)})");
     });
@@ -188,7 +189,7 @@ void GuardTests()
         Thread.Sleep(1000);
         var a = Run(thief, "read", logins);
         owner.Wait();
-        return (true, $"thief: {a?[0].Result ?? "NO ANSWER"}");
+        return (true, $"thief: {a[0].Result}");
     });
 
     Case("Watch only lets it through but records it", VaultMode.Watch, (_, ev, _) =>
@@ -201,12 +202,12 @@ void GuardTests()
         var a = Run(thief, "read", all, 3000);
         var critical = ev.FirstOrDefault(e => e.Outcome == Outcome.Frozen && e.Severity == Severity.Critical);
         bool ended = critical != null && Programs.End(critical.Pid, critical.Created);
-        return (a is null && ended, $"{(a is null ? "stopped part-way" : string.Join(",", a.Select(x => x.Result)))}; ended: {ended}; log: {Log(ev)}");
+        return (a[0].Result == "FROZEN" && ended, $"{string.Join(",", a.Select(x => x.Result))}; ended: {ended}; log: {Log(ev)}");
     }, freeze: true);
     Case("Opening a decoy raises a critical alert", VaultMode.Block, (_, ev, _) =>
     {
         var a = Run(thief, "read", Decoys.Files(UserFolders.At(home))[0]);
-        return (a?[0].Result == "REFUSED" && ev.Any(e => e.Severity == Severity.Critical), Log(ev));
+        return (a[0].Result == "REFUSED" && ev.Any(e => e.Severity == Severity.Critical), Log(ev));
     }, decoys: true);
     Case("A program you trust is let in", VaultMode.Block, (engine, ev, _) =>
     {
@@ -367,8 +368,8 @@ string Install(string folder, string exe)
     return Path.Combine(folder, exe);
 }
 
-/// Returns null when the program was frozen, ended or never answered.
-List<Attempt>? Run(string exe, string mode, object files, int timeout = 12000)
+/// The result is FROZEN when the program was still there at the end of the wait, and ENDED when it closed without a report.
+List<Attempt> Run(string exe, string mode, object files, int timeout = 12000)
 {
     string report = Root + @"out\" + Guid.NewGuid().ToString("N") + ".json";
     var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
@@ -376,8 +377,9 @@ List<Attempt>? Run(string exe, string mode, object files, int timeout = 12000)
     info.ArgumentList.Add(report);
     foreach (var f in files as string[] ?? [(string)files]) info.ArgumentList.Add(f);
     using var p = Process.Start(info)!;
-    if (!p.WaitForExit(timeout) || !File.Exists(report)) return null;
-    return JsonSerializer.Deserialize<List<Attempt>>(File.ReadAllText(report));
+    if (!p.WaitForExit(timeout)) return [new("", "FROZEN", timeout)];
+    if (!File.Exists(report)) return [new("", $"ENDED (0x{p.ExitCode:X})", 0)];
+    return JsonSerializer.Deserialize<List<Attempt>>(File.ReadAllText(report))!;
 }
 
 static bool Until(Func<bool> done, int ms)

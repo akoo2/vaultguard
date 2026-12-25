@@ -4,7 +4,8 @@ using System.Text;
 namespace VaultGuard;
 
 /// <param name="Confirmed">The program's own memory names our file. Otherwise it is only a likely match.</param>
-public sealed record Opener(int Pid, bool Confirmed);
+/// <param name="Threads">The threads waiting for our file.</param>
+public sealed record Opener(int Pid, bool Confirmed, List<int> Threads);
 
 public sealed record RunningProcess(int Pid, int ParentPid, string Name, long Created);
 
@@ -35,7 +36,7 @@ public static unsafe class OpenerFinder
             for (int i = 0; i < count; i++)
             {
                 byte* t = threads + i * 0x50;
-                bool pausedInKernel = *(int*)(t + 0x44) == 5 && *(int*)(t + 0x48) is 0 or 5; // waiting: "Executive" or "Suspended"
+                bool pausedInKernel = *(int*)(t + 0x44) == 5 && *(int*)(t + 0x48) == 0; // waiting, "Executive"
                 if (!pausedInKernel) continue;
                 IntPtr thread = Native.OpenThread(Native.THREAD_QUERY_INFORMATION | Native.THREAD_GET_CONTEXT, false, (int)*(long*)(t + 0x30));
                 if (thread == 0) continue;
@@ -48,7 +49,8 @@ public static unsafe class OpenerFinder
                     if (handle == 0) handle = Native.OpenProcess(Native.PROCESS_VM_READ | Native.PROCESS_QUERY_INFORMATION, false, process.Pid);
                     bool confirmed = call != RenameCall && handle != 0 && AsksFor(handle, thread, file, id);
                     if (!found.TryGetValue(process.Pid, out var old) || (confirmed && !old.Confirmed))
-                        found[process.Pid] = new Opener(process.Pid, confirmed);
+                        found[process.Pid] = old = new Opener(process.Pid, confirmed, []);
+                    if (confirmed) old.Threads.Add((int)*(long*)(t + 0x30));
                 }
                 finally { Native.CloseHandle(thread); }
             }
@@ -110,6 +112,18 @@ public static unsafe class OpenerFinder
         try { if (new DriveInfo(asked[..1]).DriveType == DriveType.Network) return false; }
         catch (ArgumentException) { return false; }
         return FileId.Of(@"\\?\" + asked) == id;
+    }
+
+    /// <summary>Refuses one waiting program: its open fails, while others waiting for the same file are left alone.</summary>
+    public static void Cancel(Opener opener)
+    {
+        foreach (int id in opener.Threads)
+        {
+            IntPtr thread = Native.OpenThread(Native.THREAD_TERMINATE, false, id);
+            if (thread == 0) continue;
+            Native.CancelSynchronousIo(thread);
+            Native.CloseHandle(thread);
+        }
     }
 
     /// <summary>A program told to pause can still be finishing a system call; this waits a moment until it is really still.</summary>

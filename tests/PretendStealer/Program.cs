@@ -25,7 +25,7 @@ foreach (var file in args[2..].Select(Inside))
     var clock = Stopwatch.StartNew();
     string result;
     try { result = Try(mode, file); }
-    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { result = "REFUSED"; }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or OperationCanceledException) { result = "REFUSED"; }
     results.Add(new(file, result, clock.ElapsedMilliseconds));
 }
 File.WriteAllText(report, JsonSerializer.Serialize(results));
@@ -57,7 +57,7 @@ static string Try(string mode, string file)
         case "loop": // keeps trying for three seconds; reports READ if even one try works
         {
             var clock = Stopwatch.StartNew();
-            while (clock.ElapsedMilliseconds < 3000) { try { return Read(file); } catch (IOException) { } }
+            while (clock.ElapsedMilliseconds < 3000) { try { return Read(file); } catch (Exception e) when (e is IOException or OperationCanceledException) { } }
             return "REFUSED";
         }
         case "move": File.WriteAllText(scratch, Label + " replaced"); File.Move(scratch, file, true); return "REPLACED";
