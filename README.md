@@ -159,7 +159,7 @@ No tool like this can stop everything. This is what VaultGuard can't do:
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TD
     A[A program opens a vault] --> B[VaultGuard holds the request]
     B --> C{Who is asking?}
     C -->|The vault's own app,<br>or one you trust| D[Let in, then lock again]
