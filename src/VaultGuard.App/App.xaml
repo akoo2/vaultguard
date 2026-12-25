@@ -22,6 +22,7 @@
 
         <!-- Pages down the side -->
         <Style x:Key="Side" TargetType="TabControl">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabControl">
                 <Grid>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="184" /><ColumnDefinition /></Grid.ColumnDefinitions>
@@ -52,6 +53,7 @@
 
         <!-- Sections across the top of a page -->
         <Style x:Key="Top" TargetType="TabControl">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabControl">
                 <DockPanel>
                     <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Margin="0,8,0,0">
@@ -78,6 +80,7 @@
 
         <!-- Lists: a click on a row shows its details -->
         <Style x:Key="Row" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
                 <Border x:Name="Back" Background="Transparent" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Padding="8,10">
@@ -90,18 +93,21 @@
             </ControlTemplate></Setter.Value></Setter>
         </Style>
         <Style x:Key="LongList" TargetType="ListBox">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
             <Setter Property="ItemContainerStyle" Value="{StaticResource Row}" />
             <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel" />
             <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBox">
-                <ScrollViewer Focusable="False" CanContentScroll="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter /></ScrollViewer>
+                <ScrollViewer Focusable="False" CanContentScroll="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter Margin="0,0,16,0" /></ScrollViewer>
             </ControlTemplate></Setter.Value></Setter>
         </Style>
         <Style x:Key="ShortList" TargetType="ListBox">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
             <Setter Property="ItemContainerStyle" Value="{StaticResource Row}" />
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBox"><ItemsPresenter /></ControlTemplate></Setter.Value></Setter>
         </Style>
         <Style x:Key="PlainList" TargetType="ItemsControl">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ItemsControl">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False" Padding="0,0,16,0"><ItemsPresenter /></ScrollViewer>
             </ControlTemplate></Setter.Value></Setter>

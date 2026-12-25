@@ -49,7 +49,7 @@ public sealed class FileWrite : INotifyPropertyChanged
     [JsonIgnore] public string FileName => Path.GetFileName(File);
     [JsonIgnore] public string Folder => VaultName.Length > 0 ? VaultName : Path.GetDirectoryName(File) ?? "";
     [JsonIgnore] public string ProgramText => Known ? Program : "Unknown program";
-    [JsonIgnore] public string PublisherText => Known ? Publisher : "Closed the file too quickly to be seen";
+    [JsonIgnore] public string PublisherText => Known ? Publisher : "Closed the file before it could be seen";
     [JsonIgnore] public string When => Text.When(Last);
     [JsonIgnore] public string SizeText => Gone ? "Deleted since" : Size < 0 ? "" : Text.Size(Size);
     [JsonIgnore] public string StateText => State switch
@@ -106,10 +106,11 @@ public sealed class WriteWatch : IDisposable
     readonly JsonLog<FileWrite> _log;
     readonly Lock _watchLock = new();
     readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
-    readonly BlockingCollection<Seen> _queue = new(50_000);
+    readonly BlockingCollection<(bool Created, string Path, string? OldPath, DateTime Time)> _changes = new(100_000);
+    readonly BlockingCollection<Seen> _queue = new(100_000);
     readonly Dictionary<string, FileWrite> _live = new(StringComparer.OrdinalIgnoreCase);
     readonly CancellationTokenSource _stop = new();
-    Thread? _thread;
+    Thread? _thread, _looker;
     volatile string[] _roots = [];
     int _missed;
 
@@ -130,6 +131,8 @@ public sealed class WriteWatch : IDisposable
         Refresh();
         _thread = new Thread(Work) { IsBackground = true, Name = "VaultGuard file writes" };
         _thread.Start();
+        _looker = new Thread(Look) { IsBackground = true, Name = "VaultGuard who writes", Priority = ThreadPriority.AboveNormal };
+        _looker.Start();
     }
 
     /// <summary>Watches the folders that are wanted now. Call it again after a setting changes.</summary>
@@ -161,7 +164,7 @@ public sealed class WriteWatch : IDisposable
                 {
                     var w = new FileSystemWatcher(dir)
                     {
-                        IncludeSubdirectories = deep, InternalBufferSize = 64 << 10,
+                        IncludeSubdirectories = deep, InternalBufferSize = 256 << 10,
                         NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
                     };
                     bool vaultOnly = !deep;
@@ -177,13 +180,26 @@ public sealed class WriteWatch : IDisposable
         }
     }
 
-    // Every microsecond counts here, because the writer may be about to close the file. Everything slow waits for the worker.
+    // Windows holds only so many reports, so take them off its hands at once.
     void OnChange(bool created, string path, string? oldPath, bool vaultOnly)
     {
         if (ProgramIdentity.Under(path, _folders.Data) || (vaultOnly && _engine?.VaultOf(path) is null)) return;
-        var (pids, size) = OpenFiles.Of(path);
-        var seen = new Seen(created, path, oldPath, DateTime.Now, [.. pids.Where(p => p > 4).Select(p => (p, Programs.PathOf(p)))], size);
-        try { if (!_queue.TryAdd(seen)) Interlocked.Increment(ref _missed); } catch (InvalidOperationException) { }
+        if (!_changes.TryAdd((created, path, oldPath, DateTime.Now))) Interlocked.Increment(ref _missed);
+    }
+
+    // Every microsecond counts here, because the writer may be about to close the file. Everything slow waits for the worker.
+    void Look()
+    {
+        try
+        {
+            foreach (var c in _changes.GetConsumingEnumerable(_stop.Token))
+            {
+                var (pids, size) = OpenFiles.Of(c.Path);
+                var seen = new Seen(c.Created, c.Path, c.OldPath, c.Time, [.. pids.Where(p => p > 4).Select(p => (p, Programs.PathOf(p)))], size);
+                if (!_queue.TryAdd(seen)) Interlocked.Increment(ref _missed);
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     void Work()
@@ -290,6 +306,7 @@ public sealed class WriteWatch : IDisposable
     {
         _stop.Cancel();
         lock (_watchLock) { foreach (var w in _watchers.Values) w.Dispose(); _watchers.Clear(); }
+        _looker?.Join(1000);
         _thread?.Join(3000);
     }
 }

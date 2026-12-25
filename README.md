@@ -7,6 +7,7 @@ Keeps your browser logins, wallets, password managers and chat apps for the one 
 ## What it does
 
 - **Vault guard.** Holds any program that opens a vault file, checks who it is, then lets in the real app and refuses others. Starts in watch-only mode; you choose which vaults to block.
+- **File writes.** Shows which program is writing or wrote which file in your own folders and vaults. A program that writes a small file and closes it at once shows as unknown, because Windows doesn't say who changed a file.
 - **Theft pattern alert.** Freezes a program that reaches for several vaults within a minute, in vaults set to Block.
 - **Decoy files, clipboard guard, browser remote-control alert, startup list with undo, scan and quarantine, health check, and a "what to do if I was hacked" list.**
 
@@ -23,7 +24,7 @@ Nothing is sent anywhere. Settings, the activity list and quarantine are in `%LO
 
 Tests use made-up vaults and a harmless pretend stealer, which has no network code and opens only fake files. They refuse to run on a normal PC.
 
-**Online:** every push runs them on GitHub's temporary Windows machines (`.github/workflows/test.yml`). The guard checks run on two machines, because timing problems don't show up every time.
+**Online:** every push runs them on GitHub's temporary Windows machines (`.github/workflows/test.yml`). The guard checks run on four machines, because timing problems don't show up every time.
 
 **In Windows Sandbox:** set up, but not tried yet.
 

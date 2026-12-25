@@ -5,7 +5,7 @@
         <DataTemplate x:Key="WriteRow">
             <StackPanel>
                 <Grid>
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="92" /><ColumnDefinition Width="5*" /><ColumnDefinition Width="4*" /><ColumnDefinition Width="120" /></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92" /><ColumnDefinition Width="5*" /><ColumnDefinition Width="4*" /><ColumnDefinition Width="190" /></Grid.ColumnDefinitions>
                     <TextBlock Style="{StaticResource Small}" Text="{Binding When}" />
                     <StackPanel Grid.Column="1" Margin="0,0,20,0">
                         <TextBlock Style="{StaticResource Main}" Text="{Binding FileName}" FontWeight="SemiBold" />

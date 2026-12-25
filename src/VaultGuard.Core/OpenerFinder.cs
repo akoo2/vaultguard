@@ -123,14 +123,16 @@ public static unsafe class OpenerFinder
     {
         foreach (int id in opener.Threads)
         {
-            var helper = Task.Run(() =>
+            // Its own thread, because the shared ones can all be busy just when several programs ask at once.
+            var helper = new Thread(() =>
             {
                 IntPtr thread = Native.OpenThread(Native.THREAD_TERMINATE, false, id);
                 if (thread == 0) return;
                 Native.CancelSynchronousIo(thread);
                 Native.CloseHandle(thread);
-            });
-            Programs.WhileRunning(opener.Pid, created, () => helper.Wait(50));
+            }) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
+            helper.Start();
+            Programs.WhileRunning(opener.Pid, created, () => helper.Join(50));
         }
     }
 

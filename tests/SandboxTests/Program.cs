@@ -136,7 +136,7 @@ void GuardTests()
             return (app == "READ" && stolen == "REFUSED", $"real app: {app} in {o[0].Ms} ms; thief: {stolen} in {t.Result[0].Ms} ms; log: {Log(ev)}");
         });
     for (int round = 1; round <= 3; round++)
-    Case($"Five thieves hammering at once can't get the real app refused (round {round})", VaultMode.Block, (_, ev, _) =>
+    Case($"Five thieves hammering at once can't get the real app refused (round {round})", VaultMode.Block, (engine, ev, _) =>
     {
         var thieves = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "long-loop", key, 16000))).ToArray();
         // All five must have been refused once; a brand-new thief is measured separately below.
@@ -144,7 +144,7 @@ void GuardTests()
         var o = Run(chrome, "own-loop", key);
         Task.WaitAll(thieves);
         string got = string.Join(",", thieves.Select(t => $"{t.Result[0].Result} {t.Result[0].Ms}ms"));
-        return (o[0].Result == "READ" && thieves.All(t => t.Result[0].Result == "REFUSED"), $"real app: {o[0].Result} in {o[0].Ms} ms; thieves: {got}; frozen or got in: {string.Join(" / ", ev.Where(e => e.Outcome is Outcome.Frozen or Outcome.GotIn).Select(e => $"{e.Pid} {e.Outcome} after {e.Milliseconds}ms: {e.ReasonText}"))}");
+        return (o[0].Result == "READ" && thieves.All(t => t.Result[0].Result == "REFUSED"), $"real app: {o[0].Result} in {o[0].Ms} ms; thieves: {got}; most looks: {engine.MostLooks}; frozen or got in: {string.Join(" / ", ev.Where(e => e.Outcome is Outcome.Frozen or Outcome.GotIn).Select(e => $"{e.Pid} {e.Outcome} after {e.Milliseconds}ms: {e.ReasonText}"))}");
     });
     Case("The real app opens its file 300 times in a row without one failure", VaultMode.Block, (_, ev, _) => Expect("READ", chrome, "own-burst", key, ev));
     Case("The same burst works while a thief hammers the file", VaultMode.Block, (_, ev, _) =>

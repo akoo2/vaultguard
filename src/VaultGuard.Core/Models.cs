@@ -47,7 +47,7 @@ public sealed record ActivityEvent
     {
         Outcome.AllowedOwner => "Allowed (its own app)",
         Outcome.AllowedTrusted => "Allowed (you trust it)",
-        Outcome.WatchedOnly => "Seen, not stopped (watch only)",
+        Outcome.WatchedOnly => "Let in (watch only)",
         Outcome.Refused => "Refused",
         Outcome.Frozen => "Frozen",
         Outcome.GotIn => "Got in before it could be stopped",

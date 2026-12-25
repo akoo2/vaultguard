@@ -451,9 +451,13 @@ public partial class MainWindow : Window
     {
         Directory.CreateDirectory(folder);
         int n = 0;
+        bool dark = false;
         void Save(FrameworkElement what, string name)
         {
             var image = new RenderTargetBitmap((int)what.ActualWidth, (int)what.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+            var back = new DrawingVisual(); // the window's own background isn't part of the picture
+            using (var draw = back.RenderOpen()) draw.DrawRectangle(new SolidColorBrush(dark ? Color.FromRgb(32, 32, 32) : Colors.White), null, new Rect(0, 0, what.ActualWidth, what.ActualHeight));
+            image.Render(back);
             image.Render(what);
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(image));
@@ -488,6 +492,7 @@ public partial class MainWindow : Window
 #pragma warning disable WPF0001 // choosing dark in code is marked as experimental
         App.Current.ThemeMode = ThemeMode.Dark;
 #pragma warning restore WPF0001
+        dark = true;
         await Pages(", dark");
         Host.Quit();
     }

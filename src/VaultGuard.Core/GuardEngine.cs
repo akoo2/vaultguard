@@ -39,6 +39,8 @@ public sealed class GuardEngine : IDisposable
     int _briefSkipped;
     /// <summary>How often unproven programs were not held, because they had been held too much already.</summary>
     public int BriefSkipped => _briefSkipped;
+    /// <summary>The most rounds it took to turn away strangers waiting next to the real app.</summary>
+    public int MostLooks { get; private set; }
     volatile List<Vault> _vaults = [];
 
     public event Action<ActivityEvent>? Activity;
@@ -224,12 +226,15 @@ public sealed class GuardEngine : IDisposable
             {
                 // Then refuse the strangers in the queue one by one. The app's own request stays untouched.
                 var stuck = new List<Opener>();
-                for (long end = Environment.TickCount64 + 250; ; Thread.Yield())
+                int looks = 0;
+                // The real app waits meanwhile. That is better than letting strangers in with it, so be patient.
+                for (long end = Environment.TickCount64 + 1500; ; Thread.Yield())
                 {
                     gate.Step = "looking for strangers";
                     stuck = [.. OpenerFinder.Find(gate.FilePath, gate.Id).Where(o => o.Confirmed && o.Pid != Environment.ProcessId
                         && !owners.Any(x => x.Who.Pid == o.Pid) && !trusted.Any(x => x.Pid == o.Pid))];
                     if (stuck.Count == 0 || Environment.TickCount64 > end) break;
+                    looks++;
                     foreach (var o in stuck)
                     {
                         if (!strangers.Any(x => x.Pid == o.Pid))
@@ -246,6 +251,7 @@ public sealed class GuardEngine : IDisposable
                         OpenerFinder.Cancel(o, who.Created); // if it manages to ask again, the next look finds it
                     }
                 }
+                MostLooks = Math.Max(MostLooks, looks);
                 foreach (var who in stuck.Select(o => strangers.First(x => x.Pid == o.Pid)))
                     if (MayPause(who) && FreezeForUser(who)) frozen.Add(who.Pid); else gotIn.Add(who.Pid);
                 foreach (var who in strangers) CountRefusal(who);

@@ -14,9 +14,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: # the guard checks run on two machines, because races need more than one try
+        include: # the guard checks run on four machines, because races need more than one try
           - { name: Guard-1, group: Guard }
           - { name: Guard-2, group: Guard }
+          - { name: Guard-3, group: Guard }
+          - { name: Guard-4, group: Guard }
           - { name: Features, group: Features }
     steps:
       - uses: actions/checkout@v7
