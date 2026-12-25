@@ -1,7 +1,7 @@
 namespace VaultGuard;
 
 public enum VaultMode { Off, Watch, Block }
-public enum Outcome { AllowedOwner, AllowedTrusted, WatchedOnly, Refused, Frozen, AllowedUnknown }
+public enum Outcome { AllowedOwner, AllowedTrusted, WatchedOnly, Refused, Frozen, AllowedUnknown, GotIn }
 public enum Severity { Info, Warning, Critical }
 
 /// <summary>A program that is allowed to open a vault.</summary>
@@ -44,6 +44,7 @@ public sealed record ActivityEvent
         Outcome.WatchedOnly => "Seen, not stopped (watch only)",
         Outcome.Refused => "Refused",
         Outcome.Frozen => "Frozen",
+        Outcome.GotIn => "Got in before it could be stopped",
         _ => "Allowed (couldn't identify it)"
     };
 }

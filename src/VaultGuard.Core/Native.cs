@@ -13,7 +13,7 @@ internal static unsafe class Native
     public const uint FSCTL_OPLOCK_BREAK_ACK_NO_2 = 0x00090050;
 
     public const uint PROCESS_VM_READ = 0x0010, PROCESS_QUERY_INFORMATION = 0x0400,
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, PROCESS_SUSPEND_RESUME = 0x0800, PROCESS_TERMINATE = 0x0001;
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, PROCESS_SUSPEND_RESUME = 0x0800, PROCESS_TERMINATE = 0x0001, PROCESS_DUP_HANDLE = 0x0040;
     public const uint THREAD_GET_CONTEXT = 0x0008, THREAD_QUERY_INFORMATION = 0x0040;
 
     [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -57,6 +57,12 @@ internal static unsafe class Native
 
     [DllImport("ntdll")]
     public static extern int NtQueryInformationProcess(IntPtr process, int cls, void* buffer, int length, out int needed);
+
+    [DllImport("ntdll")]
+    public static extern int NtQueryInformationFile(SafeFileHandle file, void* status, void* buffer, int length, int cls);
+
+    [DllImport("kernel32", SetLastError = true)]
+    public static extern bool DuplicateHandle(IntPtr fromProcess, IntPtr handle, IntPtr toProcess, out IntPtr copy, uint access, bool inherit, uint options);
 
     [DllImport("ntdll")]
     public static extern int NtSuspendProcess(IntPtr process);

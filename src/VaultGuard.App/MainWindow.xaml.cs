@@ -107,6 +107,7 @@ public partial class MainWindow : Window
         string did = e.Outcome switch
         {
             Outcome.Frozen => "VaultGuard froze it. Decide what happens next.",
+            Outcome.GotIn => "It opened the file before VaultGuard could stop it. If you don't know this program, end it and open \"I was hacked\".",
             Outcome.Refused => "VaultGuard refused. The program is still running.",
             _ => "It wasn't stopped, because this is watch only."
         };
@@ -124,7 +125,7 @@ public partial class MainWindow : Window
         }
         string details = string.Join("\n", new[] { e.ProgramPath, "Publisher: " + e.Signer, e.StartedBy.Length > 0 ? "Started by: " + e.StartedBy : "", e.ReasonText }.Where(x => x.Length > 0));
         AlertWindow.Raise(new($"{e.ProgramPath}|{(e.Severity == Severity.Critical ? "pattern" : e.VaultId)}|{e.Outcome}", e.Severity == Severity.Critical,
-            e.Severity == Severity.Critical ? $"{e.Program} acts like a password stealer" : $"{e.Program} tried to open {e.VaultName}", did, details, [.. buttons]));
+            e.Severity == Severity.Critical ? (e.ReasonText.StartsWith("Reached") || e.ReasonText.StartsWith("Opened a decoy") ? $"{e.Program} acts like a password stealer" : $"{e.Program} may have read {e.VaultName}") : $"{e.Program} tried to open {e.VaultName}", did, details, [.. buttons]));
     }
 
     public void OnProblem(string message) => StatusDetail.ToolTip = "Last problem: " + message;

@@ -144,6 +144,52 @@ public static unsafe class Programs
     public static bool Unfreeze(int pid, long created) => With(pid, created, Native.PROCESS_SUSPEND_RESUME, h => Native.NtResumeProcess(h) == 0);
     public static bool End(int pid, long created) => With(pid, created, Native.PROCESS_TERMINATE, h => Native.TerminateProcess(h, 1));
 
+    /// <summary>The numbers of everything a program has open. Compared before and after, it shows what is new.</summary>
+    public static HashSet<long> Handles(int pid, long created)
+    {
+        var all = new HashSet<long>();
+        With(pid, created, Native.PROCESS_QUERY_INFORMATION, h => { ReadHandles(h, all); return true; });
+        return all;
+    }
+
+    static void ReadHandles(IntPtr process, HashSet<long> into)
+    {
+        for (int size = 64 << 10; size <= 16 << 20; size *= 2)
+        {
+            var bytes = new byte[size];
+            fixed (byte* b = bytes)
+            {
+                int status = Native.NtQueryInformationProcess(process, 51, b, size, out _);
+                if (status == unchecked((int)0xC0000004)) continue; // too small
+                if (status != 0) return;
+                long count = *(long*)b;
+                for (long i = 0; i < count; i++) into.Add(*(long*)(b + 16 + i * 40));
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Closes a paused program's newly opened copy of a vault file, before the program can read from it. Only handles that
+    /// were not there before are touched, and only if they are that exact file.
+    /// </summary>
+    public static bool TakeBack(int pid, long created, HashSet<long> before, FileId file) =>
+        With(pid, created, Native.PROCESS_QUERY_INFORMATION | Native.PROCESS_DUP_HANDLE, process =>
+        {
+            const uint CloseSource = 1, SameAccess = 2;
+            var now = new HashSet<long>();
+            ReadHandles(process, now);
+            bool taken = false;
+            foreach (long handle in now.Where(x => !before.Contains(x)))
+            {
+                if (!Native.DuplicateHandle(process, (IntPtr)handle, -1, out IntPtr copy, 0, false, SameAccess)) continue;
+                using var mine = new Microsoft.Win32.SafeHandles.SafeFileHandle(copy, true);
+                if (FileId.Of(mine) != file) continue;
+                taken |= Native.DuplicateHandle(process, (IntPtr)handle, 0, out _, 0, false, CloseSource);
+            }
+            return taken;
+        });
+
     public static bool CameFromInternet(string path)
     {
         try { return File.ReadAllText(path + ":Zone.Identifier").Contains("ZoneId=3"); }

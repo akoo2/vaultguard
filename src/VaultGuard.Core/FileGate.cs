@@ -101,8 +101,25 @@ public sealed unsafe class FileGate : IDisposable
         _onOpener(this);
     }
 
+    public void NoteBusy() => FailedTries++;
+
+    /// <summary>Which programs have this file open right now. Asking disturbs nobody, unlike trying to open it.</summary>
+    public unsafe List<int> Users()
+    {
+        const uint ReadAttributes = 0x80, ShareAll = 7, OpenExisting = 3;
+        using var h = Native.CreateFileW(FilePath, ReadAttributes, ShareAll, 0, OpenExisting, 0, 0);
+        if (h.IsInvalid) return [];
+        long* status = stackalloc long[2];
+        long* list = stackalloc long[65]; // count, then process numbers
+        if (Native.NtQueryInformationFile(h, status, list, 65 * 8, 47) != 0) return [];
+        var users = new List<int>();
+        for (int i = 0; i < Math.Min(64, *(int*)list); i++) if (list[i + 1] != Environment.ProcessId) users.Add((int)list[i + 1]);
+        return users;
+    }
+
     /// <summary>Turns away everyone who is waiting and stays on guard. Returns false if it had to let go of the file.</summary>
-    public bool Refuse()
+    /// <param name="stillWaiting">Whether a refused program has yet to notice. Locking before it does would stop it again.</param>
+    public bool Refuse(Func<bool> stillWaiting)
     {
         lock (_lock)
         {
@@ -114,9 +131,10 @@ public sealed unsafe class FileGate : IDisposable
             int error = ok ? 0 : Marshal.GetLastPInvokeError();
             if (!ok && error == Native.ERROR_IO_PENDING) ok = _ackSignal.WaitOne(500);
             LastError = error;
+            // The handle stays exclusive throughout, so anyone arriving now is refused, not let in.
+            for (long end = Environment.TickCount64 + 50; ok && Environment.TickCount64 < end && stillWaiting();) Thread.Yield();
 
             State = GateState.Idle;
-            // The handle stays exclusive the whole time, so a new opener in this gap is refused, not let in.
             if (ok && Request()) return true;
             CloseFile();
             NextTry = DateTime.MinValue;

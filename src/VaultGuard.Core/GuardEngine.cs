@@ -69,11 +69,12 @@ public sealed class GuardEngine : IDisposable
 
         foreach (var (file, gate) in _gates)
             if (!wanted.ContainsKey(file) && _gates.TryRemove(file, out _)) gate.Dispose();
+        Dictionary<int, RunningProcess>? processes = null;
         foreach (var (file, vault) in wanted)
             if (!_gates.ContainsKey(file))
             {
                 var gate = new FileGate(file, vault, Enqueue);
-                if (_gates.TryAdd(file, gate)) gate.TryArm(); else gate.Dispose();
+                if (_gates.TryAdd(file, gate)) ArmSafely(gate, processes ??= OpenerFinder.Processes()); else gate.Dispose();
             }
         _vaults = vaults;
     }
@@ -93,13 +94,13 @@ public sealed class GuardEngine : IDisposable
                 var now = DateTime.UtcNow;
                 foreach (var g in _gates.Values)
                 {
-                    if (g.State == GateState.Idle && now >= g.NextTry && !g.TryArm())
+                    if (g.State == GateState.Idle && now >= g.NextTry && !ArmSafely(g))
                         g.NextTry = now + TimeSpan.FromMilliseconds(Math.Min(2000, 100 * (1 + g.FailedTries)));
                     // Never leave a program hanging because a decision got stuck.
                     else if (g.State == GateState.Waiting && now - g.WaitingSince > TimeSpan.FromSeconds(3))
                     {
                         Problem?.Invoke($"A decision about {Path.GetFileName(g.FilePath)} took too long");
-                        if (_settings.ModeOf(g.Vault.Id) == VaultMode.Block && !OwnerRunning(g.Vault, OpenerFinder.Processes())) g.Refuse();
+                        if (_settings.ModeOf(g.Vault.Id) == VaultMode.Block && !OwnerRunning(g.Vault, OpenerFinder.Processes())) g.Refuse(() => false);
                         else g.Release(TimeSpan.FromMilliseconds(200));
                     }
                 }
@@ -153,19 +154,26 @@ public sealed class GuardEngine : IDisposable
         }
 
         bool letIn = owners.Count > 0 || trusted.Count > 0;
+        // Someone may have joined the queue while we were checking the others.
+        if (mode == VaultMode.Block && letIn && attempt < 3 && OpenerFinder.Find(gate.FilePath, gate.Id).Any(o =>
+                o.Confirmed && o.Pid != Environment.ProcessId && !openers.Any(x => x.Pid == o.Pid && x.Confirmed)))
+        {
+            Decide(gate, attempt + 1);
+            return;
+        }
         // Refusing is safe without knowing exactly who is asking, as long as the real app isn't among those waiting.
         bool refuse = mode == VaultMode.Block && !letIn &&
             (strangers.Count > 0 || likely.Count > 0 || vault.IsDecoy || !OwnerRunning(vault, processes));
 
-        // Strangers waiting next to the real app would slip in with it, so pause them first.
         var frozen = new HashSet<int>();
         var patterns = strangers.ToDictionary(s => s.Pid, s => NotePattern(s, vault));
         foreach (var s in strangers)
         {
             bool theft = patterns[s.Pid] is not null && _settings.FreezeOnTheftPattern && MayPause(s);
-            if (mode == VaultMode.Block && (letIn || theft) && FreezeForUser(s)) frozen.Add(s.Pid);
+            if (mode == VaultMode.Block && theft && FreezeForUser(s)) frozen.Add(s.Pid);
         }
 
+        var gotIn = new HashSet<int>();
         if (refuse)
         {
             // A program that keeps trying is slowed down, so it can't crowd out the real app.
@@ -182,8 +190,21 @@ public sealed class GuardEngine : IDisposable
         }
         else if (mode == VaultMode.Block && letIn)
         {
-            var paused = RecentlyRefused().Where(s => !frozen.Contains(s.Pid) && Programs.Freeze(s.Pid, s.Created)).ToList();
+            var paused = RecentlyRefused().Where(s => !frozen.Contains(s.Pid) && !strangers.Any(x => x.Pid == s.Pid) && Programs.Freeze(s.Pid, s.Created)).ToList();
+            // Strangers waiting next to the real app would slip in with it, so pause them and note what they have open.
+            var waiting = strangers.Select(s => (Who: s, Before: Programs.Freeze(s.Pid, s.Created) ? Programs.Handles(s.Pid, s.Created) : null)).ToList();
             gate.Release(TimeSpan.FromSeconds(5)); // the handover locks it again much sooner
+            foreach (var (s, before) in waiting)
+            {
+                // Letting the app in let this one in too. It is paused, so take the file back before it can read.
+                if (before != null && LeaveEmptyHanded(gate, s, before)) { CountRefusal(s); paused.Add(s); } // resumes once the file is locked
+                else if (before != null && MayPause(s) && FreezeForUser(s)) { Programs.Unfreeze(s.Pid, s.Created); frozen.Add(s.Pid); }
+                else
+                {
+                    if (before != null) Programs.Unfreeze(s.Pid, s.Created);
+                    if (!frozen.Contains(s.Pid)) gotIn.Add(s.Pid);
+                }
+            }
             HandOver(new(gate, paused, DateTime.UtcNow, TimeSpan.FromSeconds(1)));
         }
         else gate.Release(TimeSpan.FromMilliseconds(100));
@@ -195,8 +216,9 @@ public sealed class GuardEngine : IDisposable
         {
             var reasons = who.WarningSigns();
             if (patterns[who.Pid] is { } p) reasons.Insert(0, p);
-            var outcome = frozen.Contains(who.Pid) ? Outcome.Frozen : refuse ? Outcome.Refused : Outcome.WatchedOnly;
-            Report(gate, who, outcome, patterns[who.Pid] is null ? Severity.Warning : Severity.Critical, reasons, ms);
+            var outcome = frozen.Contains(who.Pid) ? Outcome.Frozen : gotIn.Contains(who.Pid) ? Outcome.GotIn
+                : mode == VaultMode.Block ? Outcome.Refused : Outcome.WatchedOnly;
+            Report(gate, who, outcome, patterns[who.Pid] is null && !gotIn.Contains(who.Pid) ? Severity.Warning : Severity.Critical, reasons, ms);
         }
         if (letIn || strangers.Count > 0) return;
         var unsure = refuse ? Outcome.Refused : mode == VaultMode.Watch ? Outcome.WatchedOnly : Outcome.AllowedUnknown;
@@ -204,6 +226,20 @@ public sealed class GuardEngine : IDisposable
             Report(gate, who with { Pid = 0 }, unsure, refuse ? Severity.Warning : Severity.Info, ["Probably this program, but VaultGuard couldn't confirm it"], ms);
         if (likely.Count == 0)
             Report(gate, null, unsure, Severity.Info, ["Couldn't identify the program. It may be Windows, an antivirus or a backup tool"], ms);
+    }
+
+    /// <summary>Returns true once a paused program's open has finished and it holds no copy of the file.</summary>
+    static bool LeaveEmptyHanded(FileGate gate, ProgramIdentity who, HashSet<long> before)
+    {
+        for (long end = Environment.TickCount64 + 200; Environment.TickCount64 < end; Thread.Yield())
+        {
+            if (Programs.TakeBack(who.Pid, who.Created, before, gate.Id)) return true;
+            if (OpenerFinder.Find(gate.FilePath, gate.Id).Any(o => o.Pid == who.Pid)) continue; // still opening
+            OpenerFinder.WaitUntilStill([who.Pid]);
+            Programs.TakeBack(who.Pid, who.Created, before, gate.Id);
+            return !gate.Users().Contains(who.Pid); // its open may also have failed by itself
+        }
+        return false;
     }
 
     /// <summary>
@@ -218,10 +254,46 @@ public sealed class GuardEngine : IDisposable
         {
             if (held.Count > 0 && OpenerFinder.Find(gate.FilePath, gate.Id).Any(o =>
                     held.Any(h => h.Pid == o.Pid) && ProgramIdentity.Of(o.Pid, processes).Owns(vault, out _))) return false;
-            gate.Refuse();
+            gate.Refuse(() => OpenerFinder.Find(gate.FilePath, gate.Id).Any(o => o.Confirmed));
             return true;
         }
         finally { foreach (var p in held) Programs.Unfreeze(p.Pid, p.Created); }
+    }
+
+    /// <summary>
+    /// Locking takes two steps, and an app opening the file between them would be refused by accident. So lock only when
+    /// nobody is using the file, while the real app is held still.
+    /// </summary>
+    static bool ArmSafely(FileGate gate, Dictionary<int, RunningProcess>? processes = null)
+    {
+        if (gate.State != GateState.Idle) return gate.State != GateState.Closed;
+        var owners = (processes ?? OpenerFinder.Processes()).Values.Where(p => IsOwnerName(gate.Vault, p.Name)).ToList();
+        if (owners.Count == 0) return gate.TryArm();
+        if (gate.Users().Count > 0) { gate.NoteBusy(); return false; }
+        var held = owners.Where(p => Programs.Freeze(p.Pid, p.Created)).ToList();
+        try
+        {
+            OpenerFinder.WaitUntilStill([.. held.Select(h => h.Pid)]);
+            return gate.TryArm();
+        }
+        finally { foreach (var p in held) Programs.Unfreeze(p.Pid, p.Created); }
+    }
+
+    /// <summary>Names a stranger that opened the file in the instant its real app did.</summary>
+    void CatchSlipIns(FileGate gate)
+    {
+        var users = gate.Users();
+        if (users.Count == 0) return;
+        var processes = OpenerFinder.Processes();
+        foreach (int pid in users)
+        {
+            var who = ProgramIdentity.Of(pid, processes);
+            if (who.FilePath.Length == 0 || who.Owns(gate.Vault, out _) || IsTrusted(who, gate.Vault)) continue;
+            lock (_frozen) if (_frozen.Contains((who.Pid, who.Created))) continue;
+            bool stopped = _settings.FreezeOnTheftPattern && MayPause(who) && FreezeForUser(who);
+            Report(gate, who, stopped ? Outcome.Frozen : Outcome.GotIn, Severity.Critical,
+                ["Opened the file in the same instant as its real app, so it may have read it", .. who.WarningSigns()], 0);
+        }
     }
 
     /// <summary>Freezes a program once, until the user decides about it.</summary>
@@ -291,7 +363,8 @@ public sealed class GuardEngine : IDisposable
                     {
                         // Locking before the app's own open has gone through would get in its way.
                         bool appIsIn = open.Count > 3 ? age > TimeSpan.FromMilliseconds(50) : !OpenerFinder.Find(g.FilePath, g.Id).Any(o => o.Confirmed);
-                        done = g.State != GateState.Idle || (appIsIn && g.TryArm());
+                        done = g.State != GateState.Idle || (appIsIn && ArmSafely(g));
+                        if (!done) CatchSlipIns(g);
                     }
                     if (!done) continue;
                     open.Remove(h);

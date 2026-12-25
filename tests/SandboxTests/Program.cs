@@ -36,6 +36,7 @@ return results.Count > 0 && results.All(r => r.Ok) ? 0 : 1;
 void GuardTests()
 {
     const string g = "Guard";
+    double slowest = 0;
     string C(params string[] p) => Path.Combine([home, "AppData", "Local", "Google", "Chrome", "User Data", .. p]);
     string R(params string[] p) => Path.Combine([home, "AppData", "Roaming", .. p]);
     string key = C("Local State"), logins = C("Default", "Login Data"), wallet = C("Default", "Local Extension Settings", "nkbihfbeogaeaoehlefnkodbefgpgknn", "000003.log");
@@ -67,6 +68,7 @@ void GuardTests()
             Until(() => engine.Coverage("chrome") is { Total: 3, Guarded: 3 }, 5000);
             var (guarded, total) = engine.Coverage("chrome");
             var (ok, detail) = guarded == total && total == 3 ? body(engine, events, settings) : (false, $"only {guarded} of {total} files were guarded");
+            if (!events.IsEmpty) slowest = Math.Max(slowest, events.Max(e => e.Milliseconds));
             if (!problems.IsEmpty) { ok = false; detail += " | problems: " + string.Join("; ", problems.Distinct()); }
             Add(new(g, name, ok, detail));
         }
@@ -153,13 +155,15 @@ void GuardTests()
     Case("KNOWN LIMIT: a brand-new thief arriving in the same instant as the real app", VaultMode.Block, (_, ev, _) =>
     {
         int got = 0;
+        var answers = new List<string>();
         for (int i = 0; i < 8; i++)
         {
             var owner = Task.Run(() => Run(chrome, "read", key));
-            if (Run(thief, "read", key)?[0].Result == "READ") got++;
-            owner.Wait();
+            var a = Run(thief, "read", key);
+            if (a?[0].Result == "READ") got++;
+            answers.Add($"{a?[0].Result ?? "NO ANSWER"}/{owner.Result?[0].Result ?? "NO ANSWER"}");
         }
-        return (true, $"got in {got} of 8 times");
+        return (answers.All(x => x.EndsWith("/READ")), $"got in {got} of 8 times (thief/real app: {string.Join(" ", answers)})");
     });
     foreach (var (how, mode) in new[] { ("read through a hard link", "link"), ("replace a file", "move"), ("copy a file", "copy") })
         Case($"With the app running, a stranger can't {how}", VaultMode.Block, (_, ev, _) =>
@@ -219,6 +223,7 @@ void GuardTests()
         engine.Dispose();
         return Expect("READ", chrome, "read", key, ev);
     });
+    Add(new(g, "INFO: slowest decision", true, slowest + " ms"));
 }
 
 // ---------------------------------------------------------------- other features

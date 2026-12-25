@@ -112,6 +112,21 @@ public static unsafe class OpenerFinder
         return FileId.Of(@"\\?\" + asked) == id;
     }
 
+    /// <summary>A program told to pause can still be finishing a system call; this waits a moment until it is really still.</summary>
+    public static void WaitUntilStill(HashSet<int> pids)
+    {
+        for (long end = Environment.TickCount64 + 10; Environment.TickCount64 < end; Thread.Yield())
+        {
+            bool busy = false;
+            WalkProcesses((p, threads, count) =>
+            {
+                if (!pids.Contains(p.Pid)) return;
+                for (int i = 0; i < count; i++) busy |= *(int*)(threads + i * 0x50 + 0x44) is 1 or 2 or 3 or 7; // ready, running, standby, deferred
+            });
+            if (!busy) return;
+        }
+    }
+
     public static Dictionary<int, RunningProcess> Processes()
     {
         var all = new Dictionary<int, RunningProcess>();
