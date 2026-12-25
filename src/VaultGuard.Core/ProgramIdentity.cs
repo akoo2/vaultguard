@@ -140,8 +140,44 @@ public static unsafe class Programs
         finally { Native.CloseHandle(h); }
     }
 
-    public static bool Freeze(int pid, long created) => With(pid, created, Native.PROCESS_SUSPEND_RESUME, h => Native.NtSuspendProcess(h) == 0);
-    public static bool Unfreeze(int pid, long created) => With(pid, created, Native.PROCESS_SUSPEND_RESUME, h => Native.NtResumeProcess(h) == 0);
+    /// <summary>How many times each program is paused by us. Pauses add up, and each needs its own resume.</summary>
+    static readonly Dictionary<(int Pid, long Created), int> Pauses = [];
+
+    static bool Suspend(int pid, long created) => With(pid, created, Native.PROCESS_SUSPEND_RESUME, h => Native.NtSuspendProcess(h) == 0);
+    static bool Resume(int pid, long created) => With(pid, created, Native.PROCESS_SUSPEND_RESUME, h => Native.NtResumeProcess(h) == 0);
+
+    public static bool Freeze(int pid, long created)
+    {
+        lock (Pauses)
+        {
+            if (!Suspend(pid, created)) return false;
+            Pauses[(pid, created)] = Pauses.GetValueOrDefault((pid, created)) + 1;
+            return true;
+        }
+    }
+
+    public static bool Unfreeze(int pid, long created)
+    {
+        lock (Pauses)
+        {
+            int left = Pauses.GetValueOrDefault((pid, created)) - 1;
+            if (left > 0) Pauses[(pid, created)] = left; else Pauses.Remove((pid, created));
+            return Resume(pid, created);
+        }
+    }
+
+    /// <summary>Lifts our own pauses for an instant. Some requests to a program can't finish while it is paused.</summary>
+    public static void WhileRunning(int pid, long created, Action act)
+    {
+        lock (Pauses)
+        {
+            int paused = Pauses.GetValueOrDefault((pid, created));
+            for (int i = 0; i < paused; i++) Resume(pid, created);
+            try { act(); }
+            finally { for (int i = 0; i < paused; i++) Suspend(pid, created); }
+        }
+    }
+
     public static bool End(int pid, long created) => With(pid, created, Native.PROCESS_TERMINATE, h => Native.TerminateProcess(h, 1));
 
     public static bool CameFromInternet(string path)

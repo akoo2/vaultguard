@@ -50,6 +50,8 @@ public sealed unsafe class FileGate : IDisposable
     public DateTime NextTry { get; set; } = DateTime.MinValue;
     public int FailedTries { get; private set; }
     public int LastError { get; private set; }
+    /// <summary>What the current decision is doing, to explain it if it gets stuck.</summary>
+    public string Step { get; set; } = "";
 
     public FileGate(string path, Vault vault, Action<FileGate> onOpener)
     {
@@ -97,6 +99,7 @@ public sealed unsafe class FileGate : IDisposable
             if (State != GateState.Armed) return;
             State = GateState.Waiting;
             WaitingSince = DateTime.UtcNow;
+            Step = "waiting for a free thread";
         }
         _onOpener(this);
     }

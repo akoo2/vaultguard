@@ -113,7 +113,7 @@ public sealed class GuardEngine : IDisposable
                     // Never leave a program hanging because a decision got stuck.
                     else if (g.State == GateState.Waiting && now - g.WaitingSince > TimeSpan.FromSeconds(3))
                     {
-                        Problem?.Invoke($"A decision about {Path.GetFileName(g.FilePath)} took too long");
+                        Problem?.Invoke($"A decision about {Path.GetFileName(g.FilePath)} took too long (step: {g.Step})");
                         if (_settings.ModeOf(g.Vault.Id) == VaultMode.Block && !OwnerRunning(g.Vault, OpenerFinder.Processes())) g.Refuse(() => false);
                         else g.Release(TimeSpan.FromMilliseconds(200));
                     }
@@ -147,6 +147,7 @@ public sealed class GuardEngine : IDisposable
         var vault = gate.Vault;
         var mode = _settings.ModeOf(vault.Id);
 
+        gate.Step = "finding who asks";
         List<Opener> openers = [];
         for (int i = 0; i < 4; i++)
         {
@@ -154,6 +155,7 @@ public sealed class GuardEngine : IDisposable
             openers = OpenerFinder.Find(gate.FilePath, gate.Id);
             if (openers.Any(o => o.Confirmed) || (i > 0 && openers.Count > 0)) break;
         }
+        gate.Step = "identifying";
         var processes = OpenerFinder.Processes();
         if (openers.Any(o => o.Pid == Environment.ProcessId && o.Confirmed)) { gate.Release(TimeSpan.FromMilliseconds(200)); return; }
 
@@ -183,6 +185,7 @@ public sealed class GuardEngine : IDisposable
         var gotIn = new HashSet<int>();
         if (refuse)
         {
+            gate.Step = "refusing";
             // A program that keeps trying is slowed down, so it can't crowd out the real app.
             int tries = strangers.Where(s => !frozen.Contains(s.Pid)).Select(CountRefusal).DefaultIfEmpty().Max();
             var paused = tries < 3 || !OwnerRunning(vault, processes) ? [] : strangers.Where(s => !frozen.Contains(s.Pid) && MayPause(s) && Programs.Freeze(s.Pid, s.Created)).ToList();
@@ -197,6 +200,7 @@ public sealed class GuardEngine : IDisposable
         }
         else if (mode == VaultMode.Block && letIn)
         {
+            gate.Step = "pausing others";
             // Hold back everyone who could slip in with the real app: programs refused a moment ago and unproven ones.
             // Never the app itself, wherever it is installed: it has to finish opening its file.
             bool welcome(int pid, string name) => owners.Any(x => x.Who.Pid == pid) || trusted.Any(x => x.Pid == pid) ||
@@ -209,6 +213,7 @@ public sealed class GuardEngine : IDisposable
                 var stuck = new List<Opener>();
                 for (long end = Environment.TickCount64 + 100; ; Thread.Yield())
                 {
+                    gate.Step = "looking for strangers";
                     stuck = [.. OpenerFinder.Find(gate.FilePath, gate.Id).Where(o => o.Confirmed && o.Pid != Environment.ProcessId
                         && !owners.Any(x => x.Who.Pid == o.Pid) && !trusted.Any(x => x.Pid == o.Pid))];
                     if (stuck.Count == 0 || Environment.TickCount64 > end) break;
@@ -223,8 +228,10 @@ public sealed class GuardEngine : IDisposable
                             patterns[late.Pid] = NotePattern(late, vault);
                         }
                         var who = strangers.First(x => x.Pid == o.Pid);
+                        gate.Step = "cancelling a stranger";
+                        // If it asks again before the pause below, the next look finds it.
+                        Programs.WhileRunning(who.Pid, who.Created, () => OpenerFinder.Cancel(o));
                         if (!paused.Any(x => x.Pid == o.Pid) && MayPause(who) && Programs.Freeze(who.Pid, who.Created)) paused.Add(who);
-                        OpenerFinder.Cancel(o);
                     }
                 }
                 foreach (var who in stuck.Select(o => strangers.First(x => x.Pid == o.Pid)))

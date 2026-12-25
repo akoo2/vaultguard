@@ -119,10 +119,15 @@ public static unsafe class OpenerFinder
     {
         foreach (int id in opener.Threads)
         {
-            IntPtr thread = Native.OpenThread(Native.THREAD_TERMINATE, false, id);
-            if (thread == 0) continue;
-            Native.CancelSynchronousIo(thread);
-            Native.CloseHandle(thread);
+            // Windows answers only once the other thread reacts, which may be never if something else has paused it.
+            // So wait on a helper, and never let one program hold up a decision.
+            Task.Run(() =>
+            {
+                IntPtr thread = Native.OpenThread(Native.THREAD_TERMINATE, false, id);
+                if (thread == 0) return;
+                Native.CancelSynchronousIo(thread);
+                Native.CloseHandle(thread);
+            }).Wait(50);
         }
     }
 

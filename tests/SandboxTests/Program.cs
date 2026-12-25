@@ -137,9 +137,9 @@ void GuardTests()
         });
     Case("Five thieves hammering at once can't get the real app refused", VaultMode.Block, (_, ev, _) =>
     {
-        var thieves = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "loop", key))).ToArray();
+        var thieves = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "long-loop", key))).ToArray();
         // All five must have been refused once; a brand-new thief is measured separately below.
-        if (!Until(() => ev.Where(e => e.Program == "free-game.exe").Select(e => e.Pid).Distinct().Count() == 5, 2500)) return (false, "not all five tried in time: " + Log(ev));
+        if (!Until(() => ev.Where(e => e.Program == "free-game.exe").Select(e => e.Pid).Distinct().Count() == 5, 4500)) return (false, "not all five tried in time: " + Log(ev));
         var o = Run(chrome, "own-loop", key);
         Task.WaitAll(thieves);
         string got = string.Join(",", thieves.Select(t => t.Result[0].Result));

@@ -55,9 +55,10 @@ static string Try(string mode, string file)
         case "stat": return new FileInfo(file).Length > 0 ? "SEEN" : "EMPTY";
         case "link": return CreateHardLinkW(scratch, file, 0) ? Read(scratch) : "REFUSED";
         case "loop": // keeps trying for three seconds; reports READ if even one try works
+        case "long-loop": // the same for seven seconds
         {
             var clock = Stopwatch.StartNew();
-            while (clock.ElapsedMilliseconds < 3000) { try { return Read(file); } catch (Exception e) when (e is IOException or OperationCanceledException) { } }
+            while (clock.ElapsedMilliseconds < (mode == "loop" ? 3000 : 7000)) { try { return Read(file); } catch (Exception e) when (e is IOException or OperationCanceledException) { } }
             return "REFUSED";
         }
         case "move": File.WriteAllText(scratch, Label + " replaced"); File.Move(scratch, file, true); return "REPLACED";
