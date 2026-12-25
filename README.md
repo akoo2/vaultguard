@@ -106,3 +106,9 @@ Reports about real apps are the most useful, especially if a blocked app stops w
 ## Credits
 
 Inspired by the idea behind [antitheft](https://github.com/kinnector/antitheft). VaultGuard is an independent project and shares no code with it.
+
+## License
+
+Copyright (C) 2026 akoo2
+
+VaultGuard is free software under the [GNU General Public License, version 3](LICENSE). You may use, change and share it. If you share a changed version, you must share its source code under the same license. It comes with no warranty.
