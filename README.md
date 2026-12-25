@@ -6,7 +6,7 @@
 
 **Keeps your saved passwords, crypto wallets and chat logins for the apps they belong to.**
 
-[![Tests](https://github.com/akoo2/vaultguard/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/akoo2/vaultguard/actions/workflows/test.yml)
+[![Tests](https://img.shields.io/github/actions/workflow/status/akoo2/vaultguard/test.yml?branch=main&label=tests)](https://github.com/akoo2/vaultguard/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/akoo2/vaultguard?include_prereleases&label=release&color=1f2be0)](https://github.com/akoo2/vaultguard/releases)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-1f2be0)](LICENSE)
 ![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-1f2be0)
