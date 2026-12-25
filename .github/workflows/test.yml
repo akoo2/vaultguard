@@ -1,6 +1,8 @@
 name: Test on a throwaway machine
 on:
   push:
+    branches: [main]
+  workflow_call: # the release runs these tests first
   workflow_dispatch:
 permissions:
   contents: read

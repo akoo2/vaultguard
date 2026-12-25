@@ -1,0 +1,87 @@
+# Push a tag such as v0.1.0 to test, build and publish that version.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  build:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the download
+        shell: pwsh
+        run: |
+          $version = "$env:GITHUB_REF_NAME".TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Not a version: $version" }
+          # Everything it needs is included, so nobody has to install .NET first.
+          dotnet publish src/VaultGuard.App -c Release -r win-x64 --self-contained -p:Version=$version -p:DebugType=none -o out/VaultGuard --nologo
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item LICENSE out/VaultGuard/LICENSE.txt
+          Compress-Archive out/VaultGuard "VaultGuard-$version-win-x64.zip"
+      - name: Start the finished download once
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          Expand-Archive VaultGuard-*-win-x64.zip check
+          New-Item -ItemType Directory C:\EmptyProfile\Documents, C:\Pictures | Out-Null
+          $env:DOTNET_ROOT = 'C:\none' # so it can't borrow the .NET that is installed here
+          $p = Start-Process check/VaultGuard/VaultGuard.exe -ArgumentList '--home','C:\EmptyProfile','--screenshots','C:\Pictures' -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'The app did not close by itself' }
+          $n = (Get-ChildItem C:\Pictures -Filter *.png).Count
+          "Exit code $($p.ExitCode), $n pictures"
+          if ($p.ExitCode -or $n -lt 30) { exit 1 }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: download
+          path: VaultGuard-*-win-x64.zip
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: download-pictures
+          path: C:\Pictures
+          retention-days: 7
+  publish: # the only part that may change the repository, so it runs no project code
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: download
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          file=$(ls VaultGuard-*-win-x64.zip)
+          sum=$(sha256sum "$file" | cut -d' ' -f1)
+          cat > notes.md <<EOF
+          Keeps your saved passwords, wallets and chat logins for the apps they belong to.
+
+          **Early version.** It is tested with stand-in apps and made-up files, not yet with real browsers, wallets or malware. Keep your antivirus on.
+
+          ## Install
+          1. Download \`$file\` below. It is for 64-bit Windows and needs nothing else installed.
+          2. Unpack it into a folder of its own.
+          3. Start \`VaultGuard.exe\`. At first it only watches and blocks nothing.
+
+          Windows may warn about an unknown publisher, because the app has no paid signing certificate.
+
+          **SHA-256:** \`$sum\`
+
+          [How to use it, and what it can't do](https://github.com/$GH_REPO#use)
+          EOF
+          gh release create "$GITHUB_REF_NAME" "$file" --verify-tag --prerelease --title "VaultGuard ${GITHUB_REF_NAME#v}" --notes-file notes.md

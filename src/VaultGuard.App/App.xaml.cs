@@ -26,7 +26,7 @@ public partial class App : Application
 
         string? home = Arg("--home");
         _single = new Mutex(true, @"Local\VaultGuard" + (home is null ? "" : ".test"), out bool first);
-        if (!first) { MessageBox.Show("VaultGuard is already running. Look for its shield near the clock.", "VaultGuard"); Shutdown(); return; }
+        if (!first) { MessageBox.Show("VaultGuard is already running. Look for its blue icon near the clock.", "VaultGuard"); Shutdown(); return; }
 
         DispatcherUnhandledException += (_, x) => { MessageBox.Show(x.Exception.Message, "VaultGuard ran into a problem"); x.Handled = true; };
 

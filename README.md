@@ -47,7 +47,21 @@ You can also add your own files and folders.
 
 ## Install
 
-There is no ready-made download yet, so you build it yourself. You need 64-bit Windows, [Git](https://git-scm.com) and the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+1. Download the newest `VaultGuard-…-win-x64.zip` from [Releases](https://github.com/akoo2/vaultguard/releases). It is for 64-bit Windows and needs nothing else installed.
+2. Unpack it into a folder of its own, such as `VaultGuard` in your user folder.
+3. Start `VaultGuard.exe`.
+
+**Windows may warn you** that the app is from an unknown publisher, because it has no paid signing certificate. Each release lists a SHA-256 checksum. If it matches your file, you have exactly what GitHub built:
+
+```powershell
+Get-FileHash .\VaultGuard-*-win-x64.zip
+```
+
+To update, choose **Exit and stop protecting** from the icon next to the clock, delete the old folder and unpack the new version in its place. Your settings are stored elsewhere and stay.
+
+### Build it yourself
+
+You need [Git](https://git-scm.com) and the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 
 ```powershell
 git clone https://github.com/akoo2/vaultguard
@@ -55,8 +69,6 @@ cd vaultguard
 dotnet publish src/VaultGuard.App -c Release -o "$env:USERPROFILE\VaultGuard"
 & "$env:USERPROFILE\VaultGuard\VaultGuard.exe"
 ```
-
-To update, choose **Exit and stop protecting** from the icon next to the clock. Then run `git pull` and the last two commands again.
 
 ## Use
 
@@ -98,6 +110,8 @@ You can also run them in Windows Sandbox. This is prepared but hasn't been tried
 3. Read `sandbox\results\results.txt`.
 
 **Not tested yet:** real browsers, wallets and password managers, Windows 11, an account without administrator rights, clicking through the buttons and alerts, the tray icon, and finding real malware.
+
+**Releases** are built by GitHub from the public code, not on anyone's PC. A release appears only after all tests pass and the finished download has been started once.
 
 ## Help out
 
