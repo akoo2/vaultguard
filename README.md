@@ -15,16 +15,22 @@ Nothing is sent anywhere. Settings, the activity list and quarantine are in `%LO
 ## What it can't do
 
 - Stop malware that has administrator rights, or that hides inside your real browser.
-- Guard a file while its own app keeps it open. For Chrome-type browsers it still guards `Local State`, which holds the key to saved passwords.
+- Guard a file while its own app keeps it open. The tests confirm that another program can read it then. For Chrome-type browsers it still guards `Local State`, which holds the key to saved passwords.
 - Name a program that has higher rights than VaultGuard. While the vault's app is closed, unknown programs are refused. **That can include backup software, so check that your backups still work.**
 - Run next to another vault guard, such as antitheft, without conflicts. Each will see the other as a stranger. Use one at a time.
 
 ## Tests
 
-Tests run only in Windows Sandbox, with made-up vaults and a harmless pretend stealer. The Sandbox has no network.
+Tests use made-up vaults and a harmless pretend stealer, which has no network code and opens only fake files. They refuse to run on a normal PC.
+
+**Online:** every push runs them on GitHub's temporary Windows machines (`.github/workflows/test.yml`). The guard checks run on two machines, because timing problems don't show up every time.
+
+**In Windows Sandbox:** set up, but not tried yet.
 
 1. `powershell -ExecutionPolicy Bypass -File sandbox\Build.ps1` compiles everything and runs nothing.
 2. Open `sandbox\VaultGuardTest.wsb`. It tests, then closes itself.
 3. Read `sandbox\results\results.txt`.
+
+**Not tested yet:** real browsers, wallets and password managers; Windows 11; an account without administrator rights; the pop-up alerts, buttons and tray icon; finding real malware.
 
 Needs the .NET 10 SDK to compile and the .NET 10 Desktop Runtime to run.

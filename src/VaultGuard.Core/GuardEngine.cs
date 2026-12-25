@@ -28,12 +28,17 @@ public sealed class GuardEngine : IDisposable
     {
         /// <summary>Unproven programs, held for a few milliseconds only.</summary>
         public List<RunningProcess> Brief { get; set; } = [];
+        public DateTime BriefSince { get; init; }
         public Dictionary<int, RunningProcess>? Processes { get; init; }
         public HashSet<int> Checked { get; } = [];
     }
     static readonly TimeSpan BriefLimit = TimeSpan.FromMilliseconds(40);
     readonly ConcurrentDictionary<(int Pid, long Created), bool> _unproven = new();
-    readonly Queue<DateTime> _briefPauses = new();
+    /// <summary>When unproven programs were held, and for how many milliseconds.</summary>
+    readonly Queue<(DateTime At, double Ms)> _briefPauses = new();
+    int _briefSkipped;
+    /// <summary>How often unproven programs were not held, because they had been held too much already.</summary>
+    public int BriefSkipped => _briefSkipped;
     volatile List<Vault> _vaults = [];
 
     public event Action<ActivityEvent>? Activity;
@@ -206,6 +211,7 @@ public sealed class GuardEngine : IDisposable
             bool welcome(int pid, string name) => owners.Any(x => x.Who.Pid == pid) || trusted.Any(x => x.Pid == pid) ||
                 (IsOwnerName(vault, name) && ProgramIdentity.Of(pid, processes).Owns(vault, out _));
             var paused = RecentlyRefused().Where(s => !welcome(s.Pid, s.Name) && Programs.Freeze(s.Pid, s.Created)).ToList();
+            var briefSince = DateTime.UtcNow;
             var brief = Unproven(processes).Where(p => !welcome(p.Pid, p.Name) && Programs.Freeze(p.Pid, p.Created)).ToList();
             try
             {
@@ -237,12 +243,12 @@ public sealed class GuardEngine : IDisposable
                     if (MayPause(who) && FreezeForUser(who)) frozen.Add(who.Pid); else gotIn.Add(who.Pid);
                 foreach (var who in strangers) CountRefusal(who);
                 gate.Release(TimeSpan.FromSeconds(5)); // the handover locks it again much sooner
-                HandOver(new(gate, paused, DateTime.UtcNow, TimeSpan.FromSeconds(1)) { Brief = brief, Processes = processes });
+                HandOver(new(gate, paused, DateTime.UtcNow, TimeSpan.FromSeconds(1)) { Brief = brief, BriefSince = briefSince, Processes = processes });
             }
             catch
             {
                 // Whatever goes wrong, nothing may stay paused.
-                Finish(new(null, paused, DateTime.UtcNow, TimeSpan.Zero) { Brief = brief });
+                Finish(new(null, paused, DateTime.UtcNow, TimeSpan.Zero) { Brief = brief, BriefSince = briefSince });
                 throw;
             }
         }
@@ -287,15 +293,15 @@ public sealed class GuardEngine : IDisposable
 
     /// <summary>
     /// Programs with no valid signature running from a folder anyone can write to, which describes most stealers. New
-    /// programs count as unproven until they have been checked. Limited to ten pauses in ten seconds.
+    /// programs count as unproven until they have been checked. They are held for at most a tenth of the time, so an app
+    /// that opens its file constantly can't slow them down much.
     /// </summary>
     List<RunningProcess> Unproven(Dictionary<int, RunningProcess> processes)
     {
         lock (_briefPauses)
         {
-            while (_briefPauses.TryPeek(out var t) && DateTime.UtcNow - t > TimeSpan.FromSeconds(10)) _briefPauses.Dequeue();
-            if (_briefPauses.Count >= 10) return [];
-            _briefPauses.Enqueue(DateTime.UtcNow);
+            while (_briefPauses.TryPeek(out var t) && DateTime.UtcNow - t.At > TimeSpan.FromSeconds(10)) _briefPauses.Dequeue();
+            if (_briefPauses.Sum(p => p.Ms) > 1000) { Interlocked.Increment(ref _briefSkipped); return []; }
         }
         return [.. processes.Values.Where(p => p.Pid > 4 && p.Pid != Environment.ProcessId &&
             (_unproven.TryGetValue((p.Pid, p.Created), out bool u) ? u : InOpenFolder(p.Pid, out _)))];
@@ -396,10 +402,17 @@ public sealed class GuardEngine : IDisposable
         try { _handovers.Add(h); } catch (InvalidOperationException) { Finish(h); }
     }
 
-    static void Finish(Handover h)
+    void EndBrief(Handover h)
     {
+        if (h.Brief.Count == 0) return;
         foreach (var p in h.Brief) Programs.Unfreeze(p.Pid, p.Created);
         h.Brief = [];
+        lock (_briefPauses) _briefPauses.Enqueue((DateTime.UtcNow, (DateTime.UtcNow - h.BriefSince).TotalMilliseconds));
+    }
+
+    void Finish(Handover h)
+    {
+        EndBrief(h);
         foreach (var p in h.Paused) Programs.Unfreeze(p.Pid, p.Created);
         if (h.Gate != null) h.Gate.NextTry = DateTime.UtcNow;
     }
@@ -423,11 +436,7 @@ public sealed class GuardEngine : IDisposable
                         done = g.State != GateState.Idle || ArmSafely(g, age < BriefLimit ? h.Processes : null);
                         if (!done) CatchSlipIns(g, h.Checked);
                     }
-                    if (!done && age > BriefLimit)
-                    {
-                        foreach (var p in h.Brief) Programs.Unfreeze(p.Pid, p.Created);
-                        h.Brief = [];
-                    }
+                    if (!done && age > BriefLimit) EndBrief(h);
                     if (!done) continue;
                     open.Remove(h);
                     Finish(h);

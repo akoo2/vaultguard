@@ -154,18 +154,18 @@ void GuardTests()
         var o = Run(chrome, "own-burst", key);
         return (o[0].Result == "READ", $"real app: {o[0].Result} in {o[0].Ms} ms; thief: {t.Result[0].Result}");
     });
-    Case("A brand-new thief arriving in the same instant as the real app gets nothing", VaultMode.Block, (_, ev, _) =>
+    Case("A brand-new thief arriving in the same instant as the real app gets nothing", VaultMode.Block, (engine, ev, _) =>
     {
         int got = 0;
         var answers = new List<string>();
-        for (int i = 0; i < 16; i++)
+        for (int i = 0; i < 32; i++)
         {
             var owner = Task.Run(() => Run(chrome, "read", key));
             var a = Run(thief, "read", key);
             if (a[0].Result == "READ") got++;
             answers.Add($"{a[0].Result}/{owner.Result[0].Result}");
         }
-        return (got == 0 && answers.All(x => x.EndsWith("/READ")), $"got in {got} of 16 times (thief/real app: {string.Join(" ", answers)})");
+        return (got == 0 && answers.All(x => x.EndsWith("/READ")), $"got in {got} of 32 times (thief/real app: {string.Join(", ", answers.GroupBy(x => x).Select(x => $"{x.Count()}x {x.Key}"))}); pauses skipped: {engine.BriefSkipped}; frozen or got in: {string.Join(" / ", ev.Where(e => e.Outcome is Outcome.Frozen or Outcome.GotIn).Select(e => $"{e.Outcome}: {e.ReasonText}"))}");
     });
     foreach (var (how, mode) in new[] { ("read through a hard link", "link"), ("replace a file", "move"), ("copy a file", "copy") })
         Case($"With the app running, a stranger can't {how}", VaultMode.Block, (_, ev, _) =>
@@ -226,7 +226,6 @@ void GuardTests()
         return Expect("READ", chrome, "read", key, ev);
     });
     Add(new(g, "INFO: slowest decision", true, slowest + " ms"));
-    Add(new(g, "INFO: requests cancelled", true, $"{OpenerFinder.CancelledPaused} while paused, {OpenerFinder.CancelledRunning} needed the program to run"));
 }
 
 // ---------------------------------------------------------------- other features

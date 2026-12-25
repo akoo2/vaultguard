@@ -19,9 +19,6 @@ public static unsafe class OpenerFinder
     static readonly int CreateCall = CallNumber("NtCreateFile", 0x55), OpenCall = CallNumber("NtOpenFile", 0x33),
         RenameCall = CallNumber("NtSetInformationFile", 0x27);
 
-    /// <summary>How often a request could be cancelled while its program was paused, and how often it had to run.</summary>
-    public static int CancelledPaused, CancelledRunning;
-
     static int CallNumber(string name, int fallback)
     {
         byte* p = (byte*)NativeLibrary.GetExport(NativeLibrary.Load("ntdll.dll"), name);
@@ -119,9 +116,8 @@ public static unsafe class OpenerFinder
 
     /// <summary>Refuses one waiting program: its open fails, while others waiting for the same file are left alone.</summary>
     /// <remarks>
-    /// Best done while the program is paused, so it can't ask again at once. Windows sometimes answers only when the
-    /// program runs, so if there is no answer our pause is lifted for an instant. A helper does the waiting, because one
-    /// program must never hold up a decision.
+    /// Windows cancels only once the program runs, so our pause is lifted for that instant and put back before the
+    /// program can do much. A helper does the waiting, because one program must never hold up a decision.
     /// </remarks>
     public static void Cancel(Opener opener, long created)
     {
@@ -134,9 +130,7 @@ public static unsafe class OpenerFinder
                 Native.CancelSynchronousIo(thread);
                 Native.CloseHandle(thread);
             });
-            if (helper.Wait(5)) { Interlocked.Increment(ref CancelledPaused); continue; }
             Programs.WhileRunning(opener.Pid, created, () => helper.Wait(50));
-            Interlocked.Increment(ref CancelledRunning);
         }
     }
 
