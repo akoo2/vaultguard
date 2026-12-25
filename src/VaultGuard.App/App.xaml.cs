@@ -15,6 +15,7 @@ public partial class App : Application
     public Settings Settings { get; private set; } = null!;
     public ActivityLog Log { get; private set; } = null!;
     public GuardEngine Engine { get; private set; } = null!;
+    public WriterHelper Helper { get; private set; } = null!;
     public WriteWatch Writes { get; private set; } = null!;
     public JsonLog<FileWrite> WriteLog { get; private set; } = null!;
     public static new App Current => (App)Application.Current;
@@ -35,7 +36,8 @@ public partial class App : Application
         Log = new ActivityLog(Folders.Data);
         Engine = new GuardEngine(Folders, Settings, Log);
         WriteLog = new JsonLog<FileWrite>(Folders.Data, "writes.jsonl");
-        Writes = new WriteWatch(Folders, Settings, Engine, WriteLog);
+        Helper = new WriterHelper();
+        Writes = new WriteWatch(Folders, Settings, Engine, WriteLog, Helper);
 
         Look.FollowWindows();
         _window = new MainWindow();

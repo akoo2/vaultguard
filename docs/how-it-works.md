@@ -67,7 +67,17 @@ This is a separate part. Windows reports that a file changed, but not who change
 
 Asking means opening the file for an instant, and that can make a save fail if it happens while a program is replacing the file. So VaultGuard waits a quarter of a second first, and doesn't ask about files that were just renamed or replaced.
 
-Code: [`WriteWatch.cs`](../src/VaultGuard.Core/WriteWatch.cs)
+If a file changes again after a program was seen closing it, and nobody is seen this time, that change gets a row of its own without a name.
+
+### The optional service
+
+Windows keeps its own running record of file activity (ETW), and that record does say which program it was. Only some accounts may read it, so a small service does: `VaultGuard.Helper`. It runs as `LocalService` with one harmless privilege, and lies in Program Files, where ordinary programs can't change it.
+
+It sends one line per write through a named pipe: what happened, when, which program, which file. The pipe goes one way, so there are no commands that another program could misuse. VaultGuard checks that the pipe belongs to `LocalService` before it believes anything, because any program could make a pipe with the same name.
+
+While the service is connected, VaultGuard no longer has to open a changed file to see who wrote it. If the service has nothing to say about a change, VaultGuard looks as before.
+
+Code: [`WriteWatch.cs`](../src/VaultGuard.Core/WriteWatch.cs), [`WriterHelper.cs`](../src/VaultGuard.Core/WriterHelper.cs), [`VaultGuard.Helper`](../src/VaultGuard.Helper)
 
 ## Where things are
 
@@ -75,6 +85,7 @@ Code: [`WriteWatch.cs`](../src/VaultGuard.Core/WriteWatch.cs)
 |---|---|
 | `src/VaultGuard.Core` | The guard, the vault list, file writes, scan, checkup and settings |
 | `src/VaultGuard.App` | The window, alerts and tray icon (WPF) |
+| `src/VaultGuard.Helper` | The optional service that names every writer |
 | `tests/SandboxTests` | All checks. They run only on a throwaway machine |
 | `tests/PretendStealer` | The harmless stand-in for a password stealer |
 | `sandbox` | The prepared Windows Sandbox test |

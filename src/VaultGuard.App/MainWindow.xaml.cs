@@ -287,6 +287,7 @@ public partial class MainWindow : Window
             case "Scan": if (ScanList.ItemsSource is null) LoadQuarantine(); break;
             case "Windows settings": HealthList.ItemsSource = await Task.Run(HealthCheck.Run); break;
             case "Settings":
+                ShowHelper();
                 FolderList.ItemsSource = Host.Settings.WriteFolders.ToList();
                 lock (Host.Settings.Trust) TrustList.ItemsSource = Host.Settings.Trust.Where(t => t.ExpiresUtc is null || t.ExpiresUtc > DateTime.UtcNow).ToList();
                 NoTrust.Visibility = TrustList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -456,6 +457,29 @@ public partial class MainWindow : Window
         if (Host.Settings.DecoysOn) Decoys.Create(Host.Folders);
         Host.Engine.Refresh(); // stops guarding them first when switched off
         if (!Host.Settings.DecoysOn) Decoys.Remove(Host.Folders);
+    }
+
+    void ShowHelper()
+    {
+        bool on = WriterHelper.Installed;
+        SetHelper.IsChecked = on;
+        SetHelper.IsEnabled = on || File.Exists(WriterHelper.Shipped);
+        HelperText.Text = !SetHelper.IsEnabled ? "Comes with the download, not with this build"
+            : !on ? "Adds a small Windows service that starts with Windows. Windows asks for your permission."
+            : WriterHelper.Outdated ? "A newer version is ready. Switch this off and on again."
+            : Host.Helper.Connected ? "Working. It sees names of programs and files, never what is in them."
+            : "Not answering yet. Switch it off and on again if this stays.";
+    }
+
+    async void OnHelper(object s, RoutedEventArgs e)
+    {
+        bool on = SetHelper.IsChecked == true;
+        SetHelper.IsEnabled = false;
+        HelperText.Text = "Waiting for Windows…";
+        string? problem = await Task.Run(() => WriterHelper.Switch(on));
+        for (int i = 0; on && problem is null && !Host.Helper.Connected && i < 50; i++) await Task.Delay(100);
+        ShowHelper();
+        if (problem is { Length: > 0 }) HelperText.Text = "That didn't work: " + problem;
     }
 
     void OnAutoStart(object s, RoutedEventArgs e)

@@ -22,6 +22,7 @@ jobs:
           - { name: Guard-3, group: Guard }
           - { name: Guard-4, group: Guard }
           - { name: Features, group: Features }
+          - { name: Helper, group: Helper }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,6 +36,10 @@ jobs:
           dotnet publish tests/SandboxTests -c Release -o out/tests -v q --nologo; if ($LASTEXITCODE) { exit 1 }
           dotnet publish tests/PretendStealer -c Release -o out/tests/stealer -v q --nologo; if ($LASTEXITCODE) { exit 1 }
           dotnet publish src/VaultGuard.App -c Release -o out/app -v q --nologo; if ($LASTEXITCODE) { exit 1 }
+          if ('${{ matrix.group }}' -ne 'Guard') {
+            dotnet publish src/VaultGuard.Helper -c Release -r win-x64 -p:DebugType=none -o out/tests/helper -v q --nologo; if ($LASTEXITCODE) { exit 1 }
+            Copy-Item out/tests/helper/VaultGuard.Helper.exe out/app # as in the download
+          }
       - name: Test
         timeout-minutes: 6
         shell: pwsh

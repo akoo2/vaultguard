@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>VaultGuard.Helper</AssemblyName>
+    <RootNamespace>VaultGuard.Helper</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Published as one small program without anything to load from the folder it is in. -->
+    <PublishAot Condition="'$(RuntimeIdentifier)' != ''">true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Size</OptimizationPreference>
+  </PropertyGroup>
+</Project>

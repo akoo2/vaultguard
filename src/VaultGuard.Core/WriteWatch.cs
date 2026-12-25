@@ -37,6 +37,10 @@ public sealed class FileWrite : INotifyPropertyChanged
     public string StartedBy { get; set; } = "";
     public string VaultName { get; set; } = "";
     public string RenamedFrom { get; set; } = "";
+    /// <summary>How the program was found.</summary>
+    public string How { get; set; } = "";
+    /// <summary>The program was seen without the file. Whatever happens to the file later may be somebody else's work.</summary>
+    [JsonIgnore] internal DateTime ClosedAt { get; set; }
     public int Pid { get; set; }
     public DateTime Started { get; set; } = DateTime.Now;
     public DateTime Last { get; set; } = DateTime.Now;
@@ -64,6 +68,7 @@ public sealed class FileWrite : INotifyPropertyChanged
         RenamedFrom.Length > 0 ? "Earlier name: " + Path.GetFileName(RenamedFrom) : "",
         ProgramPath.Length > 0 ? "Program: " + ProgramPath : "",
         StartedBy.Length > 0 ? "Started by: " + StartedBy : "",
+        How.Length > 0 ? "How it was found: " + How : "",
         Last - Started > TimeSpan.FromSeconds(1) ? $"Written from {Started:HH:mm:ss} to {Last:HH:mm:ss}" : ""
     }.Where(x => x.Length > 0));
 
@@ -90,12 +95,17 @@ public static class Text
 /// <summary>
 /// Shows which program writes which file. Windows reports that a file changed but not by whom, so a moment later we
 /// look who has it open. A program that has already closed the file stays unknown; we never guess.
+/// With the optional service (<see cref="WriterHelper"/>) we know, and don't have to look.
 /// </summary>
 public sealed class WriteWatch : IDisposable
 {
-    sealed record Seen(bool Created, string Path, string? OldPath, DateTime Time, List<(int Pid, string Path)> Programs, long Size);
+    sealed record Seen(bool Created, string Path, string? OldPath, DateTime Time, List<(int Pid, string Path)> Programs, long Size, bool Closed = false, bool Unsure = false, bool Told = false)
+    {
+        public DateTime Looked { get; } = DateTime.Now;
+    }
 
-    static readonly TimeSpan SameWrite = TimeSpan.FromSeconds(10), StillWriting = TimeSpan.FromSeconds(3), Settle = TimeSpan.FromMilliseconds(250);
+    static readonly TimeSpan SameWrite = TimeSpan.FromSeconds(10), StillWriting = TimeSpan.FromSeconds(3), Settle = TimeSpan.FromMilliseconds(250), Told = TimeSpan.FromSeconds(3), AtOnce = TimeSpan.FromSeconds(1);
+    const string LetIn = "the guard had just let it in";
     // These open files right after somebody else changes them, only to read.
     static readonly HashSet<string> Readers = new(StringComparer.OrdinalIgnoreCase)
         { "SearchIndexer.exe", "SearchProtocolHost.exe", "SearchFilterHost.exe", "MsMpEng.exe", "MpDefenderCoreService.exe", "NisSrv.exe" };
@@ -103,6 +113,7 @@ public sealed class WriteWatch : IDisposable
     readonly UserFolders _folders;
     readonly Settings _settings;
     readonly GuardEngine? _engine;
+    readonly WriterHelper? _helper;
     readonly JsonLog<FileWrite> _log;
     readonly Lock _watchLock = new();
     readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
@@ -123,9 +134,9 @@ public sealed class WriteWatch : IDisposable
     /// <summary>How often so much changed at once that Windows dropped some reports.</summary>
     public int Missed => _missed;
 
-    public WriteWatch(UserFolders folders, Settings settings, GuardEngine? engine, JsonLog<FileWrite> log)
+    public WriteWatch(UserFolders folders, Settings settings, GuardEngine? engine, JsonLog<FileWrite> log, WriterHelper? helper = null)
     {
-        _folders = folders; _settings = settings; _engine = engine; _log = log;
+        _folders = folders; _settings = settings; _engine = engine; _log = log; _helper = helper;
     }
 
     public void Start()
@@ -204,8 +215,8 @@ public sealed class WriteWatch : IDisposable
     /// </summary>
     void Look()
     {
-        var waiting = new Dictionary<string, (bool Created, DateTime Time)>(StringComparer.OrdinalIgnoreCase);
-        var due = new Queue<(string Path, DateTime Time)>();
+        var waiting = new Dictionary<string, (bool Created, DateTime Time, string? OldPath)>(StringComparer.OrdinalIgnoreCase);
+        var due = new Queue<(string Path, DateTime Time, DateTime At)>();
         // Files that were just renamed or replaced, or that keep being saved in one go, and until when to leave them alone.
         var leave = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         var closed = new Dictionary<string, (int Times, DateTime Last)>(StringComparer.OrdinalIgnoreCase);
@@ -213,10 +224,11 @@ public sealed class WriteWatch : IDisposable
         {
             while (!_stop.IsCancellationRequested)
             {
-                int wait = due.TryPeek(out var next) ? (int)Math.Clamp((next.Time + Settle - DateTime.Now).TotalMilliseconds, 0, 250) : 250;
+                int wait = due.TryPeek(out var next) ? (int)Math.Clamp((next.At - DateTime.Now).TotalMilliseconds, 0, 250) : 250;
                 if (_changes.TryTake(out var c, wait, _stop.Token))
                 {
                     lock (_waiting) _waiting.Remove(c.Path);
+                    bool told = _helper?.Connected == true; // then the service says who it was, and nobody has to ask
                     if (c.OldPath != null)
                     {
                         bool created = waiting.Remove(c.OldPath, out var before) && before.Created;
@@ -225,16 +237,29 @@ public sealed class WriteWatch : IDisposable
                         leave[c.Path] = c.Time.AddSeconds(1);
                         // Windows gives a file this name for an instant while a program replaces it. The new one follows at once.
                         if (System.IO.Enumeration.FileSystemName.MatchesSimpleExpression("*~RF*.TMP", c.Path)) { leave[c.OldPath] = c.Time.AddSeconds(1); continue; }
-                        Pass(new(created, c.Path, c.OldPath, c.Time, [], Listing(c.Path).Size));
+                        if (told) { waiting[c.Path] = (created, c.Time, c.OldPath); due.Enqueue((c.Path, c.Time, DateTime.Now + Settle)); }
+                        else Pass(new(created, c.Path, c.OldPath, c.Time, [], Listing(c.Path).Size));
                     }
-                    else if (leave.TryGetValue(c.Path, out var until) && c.Time < until) Pass(new(c.Created, c.Path, null, c.Time, [], Listing(c.Path).Size));
-                    else if (waiting.TryAdd(c.Path, (c.Created, c.Time))) due.Enqueue((c.Path, c.Time));
+                    else if (!told && leave.TryGetValue(c.Path, out var until) && c.Time < until) Pass(new(c.Created, c.Path, null, c.Time, [], Listing(c.Path).Size));
+                    else if (waiting.TryAdd(c.Path, (c.Created, c.Time, null))) due.Enqueue((c.Path, c.Time, DateTime.Now + Settle));
                 }
-                while (due.TryPeek(out next) && DateTime.Now - next.Time >= Settle)
+                while (due.TryPeek(out next) && DateTime.Now >= next.At)
                 {
                     due.Dequeue();
                     // Renamed in the meantime, or waiting again since a later change.
                     if (!waiting.TryGetValue(next.Path, out var w) || w.Time != next.Time) continue;
+                    if (_helper?.Connected == true)
+                    {
+                        var by = _helper.LastWriter(next.Path, w.Time);
+                        if (by is null && DateTime.Now - w.Time < Told) { due.Enqueue((next.Path, next.Time, DateTime.Now + Settle)); continue; }
+                        // Now and then even Windows doesn't say, for example when a program writes through memory. Only then look, as without the service.
+                        if (by != null || w.OldPath != null || (leave.TryGetValue(next.Path, out var quiet) && DateTime.Now < quiet))
+                        {
+                            waiting.Remove(next.Path);
+                            Pass(new(w.Created, next.Path, w.OldPath, w.Time, by is null ? [] : [(by.Pid, by.Program)], Listing(next.Path).Size, by?.Open != true, !_helper.Knows(w.Time), by != null));
+                            continue;
+                        }
+                    }
                     waiting.Remove(next.Path);
                     var (pids, size) = OpenFiles.Of(next.Path);
                     // A program that keeps saving in one go is never seen, and asking again and again only gets in its way.
@@ -246,7 +271,7 @@ public sealed class WriteWatch : IDisposable
                         closed[next.Path] = (times, DateTime.Now);
                         if (times >= 3) leave[next.Path] = DateTime.Now.AddSeconds(5);
                     }
-                    Pass(new(w.Created, next.Path, null, w.Time, [.. pids.Where(p => p > 4).Select(p => (p, Programs.PathOf(p)))], size));
+                    Pass(new(w.Created, next.Path, w.OldPath, w.Time, [.. pids.Where(p => p > 4).Select(p => (p, Programs.PathOf(p)))], size));
                 }
             }
         }
@@ -294,37 +319,43 @@ public sealed class WriteWatch : IDisposable
             _live[s.Path] = moved;
             moved.RenamedFrom = s.OldPath;
             moved.File = s.Path;
+            moved.ClosedAt = default;
             Touch(moved, s);
             return;
         }
 
         var vault = _engine?.VaultOf(s.Path);
         var writers = s.Programs.Where(p => !Readers.Contains(Path.GetFileName(p.Path))).DistinctBy(p => p.Pid).ToList();
+        string how = s.Told ? "Windows reported it" : "it had the file open when VaultGuard looked";
         // A vault file only opens for a program the guard has just identified.
-        if (writers.Count == 0 && vault != null && _engine!.LastIn(s.Path) is { } known) writers = [(known.Pid, known.FilePath)];
+        if (writers.Count == 0 && vault != null && _engine!.LastIn(s.Path) is { } known) (writers, how) = ([(known.Pid, known.FilePath)], LetIn);
 
         _live.TryGetValue(s.Path, out var row);
-        bool same = row != null && s.Time - row.Last < SameWrite + StillWriting &&
-            (!row.Known || writers.Count == 0 || writers.Any(w => w.Pid == row.Pid));
+        // Is this still the same program writing? If nobody was seen, only the end of a write that was seen counts, never
+        // a change after that program had closed the file. And a program seen now didn't make the unknown change before.
+        bool same = row != null && s.Time - row.Last < SameWrite + StillWriting && (writers.Count > 0
+            ? row.Known ? writers.Any(w => w.Pid == row.Pid) : s.Time - row.Last < AtOnce
+            : !row.Known || (!s.Unsure && (row.State != WriteState.Done || s.Time < row.ClosedAt + Settle)));
         if (!same)
         {
             if (row != null) Finish(row);
             row = new FileWrite { File = s.Path, Started = s.Time, New = s.Created, VaultName = vault ?? "", RenamedFrom = s.OldPath ?? "" };
             _live[s.Path] = row;
         }
-        if (!row!.Known && writers.Count > 0) Name(row, writers);
+        if (!row!.Known && writers.Count > 0) Name(row, writers, how);
         Touch(row, s);
         if (!same) Added?.Invoke(row);
     }
 
-    static void Name(FileWrite row, List<(int Pid, string Path)> writers)
+    static void Name(FileWrite row, List<(int Pid, string Path)> writers, string how)
     {
+        row.How = how;
         var processes = OpenerFinder.Processes();
         var all = writers.Select(w =>
         {
             var who = ProgramIdentity.Of(w.Pid, processes);
-            // It may have ended since; its path was noted while it still ran.
-            return who.FilePath.Length > 0 || w.Path.Length == 0 ? who : who with { FilePath = w.Path, Name = Path.GetFileName(w.Path), Signature = Signatures.Check(w.Path) };
+            // It may have ended since, and another program may have its number now; its path was noted while it still ran.
+            return w.Path.Length == 0 || who.FilePath.Equals(w.Path, StringComparison.OrdinalIgnoreCase) ? who : who with { StartedBy = "", FilePath = w.Path, Name = Path.GetFileName(w.Path), Signature = Signatures.Check(w.Path) };
         }).DistinctBy(w => w.Name + w.FilePath).ToList();
         row.Pid = writers[0].Pid;
         // Several programs have it open and we can't tell which one writes, so say so.
@@ -338,7 +369,9 @@ public sealed class WriteWatch : IDisposable
     {
         row.Last = s.Time;
         if (s.Size >= 0) row.Size = s.Size;
-        row.State = s.Programs.Any(p => p.Pid == row.Pid) ? WriteState.Writing : WriteState.Done;
+        bool seen = s.Programs.Any(p => p.Pid == row.Pid), open = row.State != WriteState.Done;
+        row.State = seen && !s.Closed ? WriteState.Writing : WriteState.Done;
+        if (row.State == WriteState.Done && (open || seen || row.ClosedAt == default)) row.ClosedAt = s.Looked;
         row.Notify();
     }
 
@@ -348,11 +381,18 @@ public sealed class WriteWatch : IDisposable
         var now = DateTime.Now;
         foreach (var row in _live.Values.ToList())
         {
+            // An app may replace its vault file before the guard has noted who it let in.
+            if (!row.Known && row.VaultName.Length > 0 && now - row.Last < StillWriting && _engine!.LastIn(row.File) is { } late)
+            {
+                Name(row, [(late.Pid, late.FilePath)], LetIn);
+                row.Notify();
+            }
             if (row.State != WriteState.Done)
             {
                 var (pids, size) = OpenFiles.Of(row.File);
                 if (size >= 0 && size != row.Size) { row.Size = size; row.Last = now; }
                 row.State = !pids.Contains(row.Pid) ? WriteState.Done : now - row.Last < StillWriting ? WriteState.Writing : WriteState.Open;
+                if (row.State == WriteState.Done) row.ClosedAt = now;
                 row.Notify();
             }
             if (closing || (row.State == WriteState.Done && now - row.Last > SameWrite)) { _live.Remove(row.File); Finish(row); }

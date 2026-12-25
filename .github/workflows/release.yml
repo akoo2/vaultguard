@@ -24,9 +24,17 @@ jobs:
         run: |
           $version = "$env:GITHUB_REF_NAME".TrimStart('v')
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Not a version: $version" }
+          # The part of the change list about this version goes into the release notes.
+          $list = [IO.File]::ReadAllText("$PWD/CHANGELOG.md").Replace("`r", '')
+          $part = [regex]::Match($list, "(?ms)^## $([regex]::Escape($version))\n(.+?)(?=^## |\z)")
+          if (-not $part.Success) { throw "CHANGELOG.md says nothing about $version" }
+          [IO.File]::WriteAllText("$PWD/changes.md", $part.Groups[1].Value.Trim().Replace('](README.md', "](https://github.com/$env:GITHUB_REPOSITORY/blob/main/README.md"))
           # Everything it needs is included, so nobody has to install .NET first.
           dotnet publish src/VaultGuard.App -c Release -r win-x64 --self-contained -p:Version=$version -p:DebugType=none -o out/VaultGuard --nologo
           if ($LASTEXITCODE) { exit 1 }
+          dotnet publish src/VaultGuard.Helper -c Release -r win-x64 -p:Version=$version -p:DebugType=none -o out/helper --nologo
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item out/helper/VaultGuard.Helper.exe out/VaultGuard
           Copy-Item LICENSE out/VaultGuard/LICENSE.txt
           Compress-Archive out/VaultGuard "VaultGuard-$version-win-x64.zip"
       - name: Start the finished download once
@@ -34,6 +42,7 @@ jobs:
         shell: pwsh
         run: |
           Expand-Archive VaultGuard-*-win-x64.zip check
+          if (-not (Test-Path check/VaultGuard/VaultGuard.Helper.exe)) { throw 'The optional service is missing' }
           New-Item -ItemType Directory C:\EmptyProfile\Documents, C:\Pictures | Out-Null
           $env:DOTNET_ROOT = 'C:\none' # so it can't borrow the .NET that is installed here
           $p = Start-Process check/VaultGuard/VaultGuard.exe -ArgumentList '--home','C:\EmptyProfile','--screenshots','C:\Pictures' -PassThru
@@ -44,7 +53,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: download
-          path: VaultGuard-*-win-x64.zip
+          path: |
+            VaultGuard-*-win-x64.zip
+            changes.md
           retention-days: 7
       - uses: actions/upload-artifact@v7
         if: always()
@@ -73,6 +84,10 @@ jobs:
 
           **Early version.** It is tested with stand-in apps and made-up files, not yet with real browsers, wallets or malware. Keep your antivirus on.
 
+          ## What's changed
+
+          $(cat changes.md)
+
           ## Install
           1. Download \`$file\` below. It is for 64-bit Windows and needs nothing else installed.
           2. Unpack it into a folder of its own.
@@ -82,6 +97,6 @@ jobs:
 
           **SHA-256:** \`$sum\`
 
-          [How to use it, and what it can't do](https://github.com/$GH_REPO#use)
+          [All versions](https://github.com/$GH_REPO/blob/main/CHANGELOG.md) · [How to use it, and what it can't do](https://github.com/$GH_REPO#use)
           EOF
           gh release create "$GITHUB_REF_NAME" "$file" --verify-tag --prerelease --title "VaultGuard ${GITHUB_REF_NAME#v}" --notes-file notes.md

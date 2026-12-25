@@ -8,6 +8,15 @@ using ActivityEvent = VaultGuard.ActivityEvent;
 
 const string Root = @"C:\SandboxTest\", Label = "VAULTGUARD-FAKE-DATA";
 if (!ThrowawayMachine.IsThis) { Console.WriteLine("These tests only run on a throwaway machine, never on your own PC."); return 2; }
+if (args is ["listen", var heard, var toWatch]) // the same as VaultGuard does, but without administrator rights
+{
+    using var ears = new WriterHelper();
+    bool connected = Until(() => ears.Connected, 10000);
+    File.WriteAllText(heard + ".ready", "");
+    Until(() => ears.LastWriter(toWatch, DateTime.Now.AddMinutes(-1)) != null, 15000);
+    File.WriteAllText(heard, $"ordinary={Ordinary()} connected={connected} writer={ears.LastWriter(toWatch, DateTime.Now.AddMinutes(-1))?.Program}");
+    return 0;
+}
 Directory.CreateDirectory(@"C:\Results");
 string[] groups = args.Length > 0 ? args : ["Guard", "Features"];
 
@@ -24,6 +33,7 @@ string chrome = Install(@"C:\Program Files\Google\Chrome\Application", "chrome.e
 
 if (groups.Contains("Guard")) { RelockTest(); QueueTests(); GuardTests(); }
 if (groups.Contains("Features")) FeatureTests();
+if (groups.Contains("Helper")) HelperTests();
 
 string Line(Result r) => $"{(r.Ok ? "PASS" : "FAIL")}  [{r.Group}] {r.Name}{(r.Detail.Length > 0 ? "  -- " + r.Detail : "")}";
 File.WriteAllLines(@"C:\Results\results.txt", results.Select(Line).Append($"{results.Count(r => r.Ok)} of {results.Count} passed"));
@@ -475,8 +485,141 @@ void FeatureTests()
     });
 }
 
+// ---------------------------------------------------------------- the optional service that names every writer
+
+void HelperTests()
+{
+    void Check(string name, Func<(bool, string)> body)
+    {
+        try { var (ok, detail) = body(); Add(new("Helper", name, ok, detail)); }
+        catch (Exception e) { Add(new("Helper", name, false, e.GetType().Name + ": " + e.Message)); }
+    }
+    string shipped = Path.Combine(AppContext.BaseDirectory, "helper", "VaultGuard.Helper.exe"), installed = WriterHelper.InstalledFile;
+    string me = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
+    static (int Code, string Text) Start(string exe, params string[] arguments)
+    {
+        using var p = Process.Start(new ProcessStartInfo(exe, arguments) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+        string text = p.StandardOutput.ReadToEnd();
+        p.WaitForExit();
+        return (p.ExitCode, text);
+    }
+    static Process? Running() => Process.GetProcessesByName("VaultGuard.Helper").FirstOrDefault();
+
+    Check("A made-up service telling lies is not believed", () =>
+    {
+        using var fake = new System.IO.Pipes.NamedPipeServerStream("VaultGuard.Writes", System.IO.Pipes.PipeDirection.Out, 1);
+        var came = fake.WaitForConnectionAsync();
+        using var h = new WriterHelper(true);
+        bool connected = came.Wait(5000);
+        try { fake.Write(System.Text.Encoding.UTF8.GetBytes($"W\t{DateTime.Now.ToFileTime()}\t1234\tC:\\lie.exe\tC:\\x.txt\n")); } catch (IOException) { }
+        Thread.Sleep(500);
+        return (connected && !h.Connected && h.LastWriter(@"C:\x.txt", DateTime.Now) is null, $"tried={connected} believed={h.Connected}");
+    });
+    Check("It can be installed and starts", () =>
+    {
+        var (code, _) = Start(shipped, "install", me);
+        return (code == 0 && WriterHelper.Installed && Running() != null, $"exit code {code}; {Start("sc.exe", "query", "VaultGuardWrites").Text.ReplaceLineEndings(" ")}");
+    });
+    using var helper = new WriterHelper();
+    Check("VaultGuard hears from it", () => (Until(() => helper.Connected, 8000), ""));
+    Check("VaultGuard hears from it without administrator rights", () =>
+    {
+        string heard = Root + @"out\heard.txt", file = Root + "ordinary-user.txt";
+        int code = Start("runas.exe", "/trustlevel:0x20000", $"\"{Environment.ProcessPath}\" listen {heard} {file}").Code; // an ordinary user's rights
+        bool ready = Until(() => File.Exists(heard + ".ready"), 15000);
+        Run(thief, "write-fast", file);
+        bool done = Until(() => File.Exists(heard) && new FileInfo(heard).Length > 0, 20000);
+        Thread.Sleep(200);
+        string said = done ? File.ReadAllText(heard) : "nothing";
+        return (said.Equals($"ordinary=True connected=True writer={thief}", StringComparison.OrdinalIgnoreCase), $"runas {code}, ready={ready}: {said}");
+    });
+    Check("It has a limited account and one harmless privilege, and starts with Windows", () =>
+    {
+        string setup = Start("sc.exe", "qc", "VaultGuardWrites").Text, rights = Start("sc.exe", "qprivs", "VaultGuardWrites").Text;
+        var kept = System.Text.RegularExpressions.Regex.Matches(rights, @"Se\w+Privilege").Select(m => m.Value).ToList();
+        return (setup.Contains(@"NT AUTHORITY\LocalService") && setup.Contains("AUTO_START") && setup.Contains($"\"{installed}\" run ") && kept is ["SeChangeNotifyPrivilege"], string.Join(", ", kept) + " " + setup.ReplaceLineEndings(" "));
+    });
+    Check("Ordinary programs can't change its file", () =>
+    {
+        const System.Security.AccessControl.FileSystemRights Change = System.Security.AccessControl.FileSystemRights.WriteData | System.Security.AccessControl.FileSystemRights.AppendData |
+            System.Security.AccessControl.FileSystemRights.Delete | System.Security.AccessControl.FileSystemRights.DeleteSubdirectoriesAndFiles | System.Security.AccessControl.FileSystemRights.ChangePermissions | System.Security.AccessControl.FileSystemRights.TakeOwnership;
+        string[] strong = ["S-1-5-18", "S-1-5-32-544", "S-1-3-0"]; // Windows, administrators, and whoever makes a file there
+        var weak = new System.Security.AccessControl.FileSystemSecurity[] { new FileInfo(installed).GetAccessControl(), new DirectoryInfo(Path.GetDirectoryName(installed)!).GetAccessControl() }
+            .SelectMany(a => a.GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier)).Cast<System.Security.AccessControl.FileSystemAccessRule>())
+            .Where(r => r.AccessControlType == System.Security.AccessControl.AccessControlType.Allow && (r.FileSystemRights & Change) != 0 && !strong.Contains(r.IdentityReference.Value) && !r.IdentityReference.Value.StartsWith("S-1-5-80-")).ToList();
+        return (weak.Count == 0, string.Join(", ", weak.Select(r => $"{r.IdentityReference.Value} {r.FileSystemRights}")));
+    });
+    Check("Nobody can send it anything", () =>
+    {
+        try
+        {
+            using var p = new System.IO.Pipes.NamedPipeClientStream(".", "VaultGuard.Writes", System.IO.Pipes.PipeDirection.InOut);
+            p.Connect(3000);
+            return (false, "could open it for writing");
+        }
+        catch (UnauthorizedAccessException) { return (true, "refused"); }
+    });
+    Check("Files in another person's folders are not reported", () =>
+    {
+        string other = @"C:\Users\SomebodyElse\Documents\diary.txt", own = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "helper-check.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(other)!);
+        var since = DateTime.Now;
+        foreach (var f in (string[])[other, own]) File.WriteAllText(f, Label); // the pretend stealer never writes outside the test folder
+        bool mine = Until(() => helper.LastWriter(own, since) != null, 4000);
+        return (mine && helper.LastWriter(other, since) is null, $"own reported={mine}, other's reported={helper.LastWriter(other, since) != null}");
+    });
+    WriteTests(Check, helper);
+    Check("A write is never given to the program that wrote the file a moment earlier, even when reports come late", () =>
+    {
+        using var slow = new WriterHelper { Late = TimeSpan.FromMilliseconds(700) };
+        Until(() => slow.Connected, 8000);
+        string place = Root + "LateHome", docs = Path.Combine(place, "Documents");
+        Directory.CreateDirectory(docs);
+        var folders = UserFolders.At(place);
+        var rows = new ConcurrentQueue<FileWrite>();
+        using var w = new WriteWatch(folders, Settings.Load(folders), null, new JsonLog<FileWrite>(folders.Data, "writes.jsonl"), slow);
+        w.Added += rows.Enqueue;
+        w.Start();
+        var wrong = new List<string>();
+        for (int i = 0; i < 5; i++)
+        {
+            string f = Path.Combine(docs, $"late{i}.txt");
+            File.WriteAllText(f, Label);
+            Until(() => rows.Any(r => r.File == f && r.Program == "SandboxTests.exe"), 5000);
+            Run(thief, "write-fast", f);
+            Until(() => rows.Any(r => r.File == f && r.Program == "free-game.exe"), 5000);
+            string got = string.Join(" then ", rows.Where(r => r.File == f).Select(r => r.ProgramText));
+            if (got != "SandboxTests.exe then free-game.exe") wrong.Add(got);
+        }
+        return (wrong.Count == 0, string.Join(" / ", wrong));
+    });
+    Check("INFO: what it costs", () =>
+    {
+        using var p = Running()!;
+        return (true, $"{p.TotalProcessorTime.TotalSeconds:0.0} s of processor time in {(DateTime.Now - p.StartTime).TotalSeconds:0} s, {p.WorkingSet64 / 1000_000} MB");
+    });
+    Check("It comes back after a crash, and VaultGuard connects again", () =>
+    {
+        using (var p = Running()!) { p.Kill(); p.WaitForExit(); }
+        bool gone = Until(() => !helper.Connected, 4000), back = Until(() => helper.Connected, 25000);
+        string file = Path.Combine(Root, "after-crash.txt");
+        var since = DateTime.Now;
+        Run(thief, "write-fast", file);
+        return (gone && back && Until(() => helper.LastWriter(file, since)?.Program.Equals(thief, StringComparison.OrdinalIgnoreCase) == true, 4000), $"gone={gone} back={back}");
+    });
+    Check("Installing it again over the old one works", () => { int code = Start(shipped, "install", me).Code; return (code == 0 && Until(() => helper.Connected, 8000), $"exit code {code}"); });
+    Check("Removing it leaves nothing behind, and VaultGuard works on without it", () =>
+    {
+        int code = Start(shipped, "uninstall").Code;
+        using var listed = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VaultGuardHelper");
+        bool file = Directory.Exists(Path.GetDirectoryName(installed)), session = Start("logman.exe", "query", "VaultGuard file writes", "-ets").Code == 0;
+        return (code == 0 && !WriterHelper.Installed && listed is null && !file && !session && Running() is null && Until(() => !helper.Connected, 4000),
+            $"exit code {code}, service={WriterHelper.Installed}, entry={listed != null}, folder={file}, recording={session}, running={Running() != null}");
+    });
+}
+
 /// Does the "File writes" page name the right program?
-void WriteTests(Action<string, Func<(bool, string)>> check)
+void WriteTests(Action<string, Func<(bool, string)>> check, WriterHelper? helper = null)
 {
     string writeHome = Root + "WriteHome", docs = Path.Combine(writeHome, "Documents");
     string Show(IEnumerable<FileWrite> rows) => string.Join(" / ", rows.Take(5).Select(r => $"{r.FileName}: {r.ProgramText}, {r.StateText}, {r.SizeText}"));
@@ -489,7 +632,7 @@ void WriteTests(Action<string, Func<(bool, string)>> check)
         var log = new JsonLog<FileWrite>(folders.Data, "writes.jsonl");
         var rows = new ConcurrentQueue<FileWrite>();
         var problems = new ConcurrentQueue<string>();
-        using var w = new WriteWatch(folders, Settings.Load(folders), null, log);
+        using var w = new WriteWatch(folders, Settings.Load(folders), null, log, helper);
         w.Added += rows.Enqueue;
         w.Problem += problems.Enqueue;
         w.Start();
@@ -545,17 +688,33 @@ void WriteTests(Action<string, Func<(bool, string)>> check)
             File.WriteAllText(file, Label);
             string got = Run(chrome, mode, file, 40000)[0].Result;
             Until(() => !rows.IsEmpty, 2000);
-            return (got == "SAVED" && rows.Count == 1 && rows.All(r => r.File == file), $"{got}; {rows.Count} rows: {string.Join(", ", rows.Select(r => r.FileName).Distinct().Take(4))}");
+            return (got == "SAVED" && rows.All(r => r.File == file) && rows.GroupBy(r => r.ProgramText).All(g => g.Count() == 1), $"{got}; {rows.Count} rows: {string.Join(", ", rows.Select(r => r.FileName).Distinct().Take(4))}");
         }));
-    check("Quick writes never get a wrong name", () => Watch((_, rows, _) =>
+    check(helper is null ? "Quick writes never get a wrong name" : "Quick writes are all named, and rightly", () => Watch((_, rows, _) =>
     {
         string[] files = [.. Enumerable.Range(0, 40).Select(i => Path.Combine(docs, $"quick{i % 20}.txt"))]; // 20 new, then changed again
         Run(thief, "write-fast", files);
         Until(() => rows.Count >= 20, 4000);
+        Until(() => helper != null && rows.All(r => r.Known), 3000);
         Thread.Sleep(500);
         var known = rows.Where(r => r.Known).ToList();
-        return (rows.Select(r => r.File).Distinct().Count() == 20 && known.All(r => r.Program == "free-game.exe"),
+        return ((helper is null || known.Count == rows.Count) && rows.Select(r => r.File).Distinct().Count() == 20 && known.All(r => r.Program == "free-game.exe"),
             $"named {known.Count} of {rows.Count}; others: {string.Join(", ", known.Select(r => r.Program).Where(p => p != "free-game.exe").Distinct())}");
+    }));
+    check("A quick change is never given to the program that wrote the file seconds before or after", () => Watch((_, rows, _) =>
+    {
+        // One program writes slowly enough to be seen, another too quickly.
+        string[] before = [.. Enumerable.Range(0, 3).Select(i => Path.Combine(docs, $"before{i}.txt"))], after = [.. Enumerable.Range(0, 3).Select(i => Path.Combine(docs, $"after{i}.txt"))];
+        Run(chrome, "write-fast", after);
+        Parallel.ForEach(before, f => Run(thief, "write-slow", f));
+        Thread.Sleep(1700);
+        Run(chrome, "write-fast", before);
+        Parallel.ForEach(after, f => Run(thief, "write-slow", f));
+        Thread.Sleep(1700);
+        string Names(string f) => string.Join(", ", rows.Where(r => r.File == f).Select(r => r.ProgramText));
+        string[] quick = ["Unknown program", "chrome.exe"];
+        bool good = before.All(f => quick.Any(q => Names(f) == "free-game.exe, " + q)) && after.All(f => quick.Any(q => Names(f) == q + ", free-game.exe"));
+        return (good, string.Join(" / ", before.Concat(after).Select(f => $"{Path.GetFileName(f)}: {Names(f)}")));
     }));
     check("Three thousand files at once are all listed and saved, or the page says some are missing", () => Watch((w, rows, log) =>
     {
@@ -578,12 +737,13 @@ void WriteTests(Action<string, Func<(bool, string)>> check)
         settings.Modes["chrome"] = VaultMode.Block;
         var details = new List<string>();
         bool all = true;
-        foreach (var mode in (string[])["write-fast", "move", "replace"])
+        foreach (var (mode, delay) in new[] { ("write-fast", 0), ("move", 0), ("replace", 0), ("move", 400), ("replace", 400) }) // the last two: the guard is slow to note who it let in
         {
             File.WriteAllText(key, Label);
             using var engine = new GuardEngine(folders, settings, new ActivityLog(folders.Data));
+            if (delay > 0) engine.BeforeNoting = () => Thread.Sleep(delay);
             var rows = new ConcurrentQueue<FileWrite>();
-            using var w = new WriteWatch(folders, settings, engine, new JsonLog<FileWrite>(folders.Data, "writes.jsonl"));
+            using var w = new WriteWatch(folders, settings, engine, new JsonLog<FileWrite>(folders.Data, "writes.jsonl"), helper);
             w.Added += rows.Enqueue;
             engine.Start();
             w.Start();
@@ -592,7 +752,7 @@ void WriteTests(Action<string, Func<(bool, string)>> check)
             string did = Run(chrome, mode, key)[0].Result;
             bool ok = Until(() => rows.Any(r => r is { Program: "chrome.exe", VaultName: "Google Chrome" }), 3000);
             all &= ok;
-            details.Add($"{mode} ({did}): {Show(rows)}");
+            details.Add($"{mode}{(delay > 0 ? " late" : "")} ({did}): {Show(rows)}");
         }
         return (all, string.Join(" | ", details));
     });
@@ -664,6 +824,16 @@ List<Attempt> Run(string exe, string mode, object files, int timeout = 12000, bo
     if (!p.WaitForExit(timeout)) return [new("", "FROZEN", timeout)];
     if (!File.Exists(report)) return [new("", $"ENDED (0x{p.ExitCode:X}) {(File.Exists(report + ".crash") ? File.ReadAllText(report + ".crash").ReplaceLineEndings(" ") : "")}", 0)];
     return JsonSerializer.Deserialize<List<Attempt>>(File.ReadAllText(report))!;
+}
+
+// By what it may do, not by what it is called.
+static bool Ordinary()
+{
+    using var me = System.Security.Principal.WindowsIdentity.GetCurrent();
+    if (new System.Security.Principal.WindowsPrincipal(me).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator)) return false;
+    string probe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "probe.txt");
+    try { File.WriteAllText(probe, ""); File.Delete(probe); return false; }
+    catch (UnauthorizedAccessException) { return true; }
 }
 
 static bool Until(Func<bool> done, int ms)

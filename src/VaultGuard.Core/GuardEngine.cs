@@ -68,6 +68,8 @@ public sealed class GuardEngine : IDisposable
     public IEnumerable<(string File, Vault Vault)> GuardedFiles => _gates.Values.Select(g => (g.FilePath, g.Vault));
     public string? VaultOf(string file) => _gates.TryGetValue(file, out var g) ? g.Vault.Name : null;
 
+    /// <summary>For the tests: runs after an app was let in and before that is noted.</summary>
+    internal Action? BeforeNoting;
     readonly ConcurrentDictionary<string, (ProgramIdentity Who, DateTime Time)> _lastIn = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The only program let into this file in the last few seconds, or null if there were several or none.</summary>
     public ProgramIdentity? LastIn(string file) =>
@@ -305,6 +307,7 @@ public sealed class GuardEngine : IDisposable
         double ms = clock.Elapsed.TotalMilliseconds;
         if (!refuse)
         {
+            BeforeNoting?.Invoke();
             var inside = owners.Select(o => o.Who).Concat(trusted).Concat(strangers.Where(s => mode != VaultMode.Block || gotIn.Contains(s.Pid))).ToList();
             if (inside.Count == 1 && likely.Count == 0) _lastIn[gate.FilePath] = (inside[0], DateTime.UtcNow); else _lastIn.TryRemove(gate.FilePath, out _);
         }

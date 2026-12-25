@@ -57,7 +57,7 @@ You can also add your own files and folders.
 Get-FileHash .\VaultGuard-*-win-x64.zip
 ```
 
-To update, choose **Exit and stop protecting** from the icon next to the clock, delete the old folder and unpack the new version in its place. Your settings are stored elsewhere and stay.
+To update, choose **Exit and stop protecting** from the icon next to the clock, delete the old folder and unpack the new version in its place. Your settings are stored elsewhere and stay. [What's changed](CHANGELOG.md) lists what is new in each version.
 
 ### Build it yourself
 
@@ -70,6 +70,12 @@ dotnet publish src/VaultGuard.App -c Release -o "$env:USERPROFILE\VaultGuard"
 & "$env:USERPROFILE\VaultGuard\VaultGuard.exe"
 ```
 
+The optional service isn't part of this. It also needs the C++ build tools from Visual Studio:
+
+```powershell
+dotnet publish src/VaultGuard.Helper -c Release -r win-x64 -o "$env:USERPROFILE\VaultGuard"
+```
+
 ## Use
 
 1. **Start by watching.** At first VaultGuard blocks nothing. Use your apps as usual for a day or so, then look at **Vaults → Who opened them**.
@@ -79,13 +85,24 @@ dotnet publish src/VaultGuard.App -c Release -o "$env:USERPROFILE\VaultGuard"
 
 SSH keys and cloud logins stay on **Watch only** unless you block them yourself, because Git and other tools need to read them.
 
-**To remove it:** put back anything you want from quarantine, turn on again any startup programs you switched off, and turn off decoy files and **Start VaultGuard with Windows**. Exit it, then delete its folder and `%LOCALAPPDATA%\VaultGuard`.
+### Name quick programs too
+
+Windows tells ordinary programs that a file changed, but not who changed it. A small optional service can: **Settings → File writes → Name quick programs too**. It is off until you switch it on. Windows then asks for permission once, and the service starts with Windows from then on.
+
+- It runs with the limited `LocalService` account, not as an administrator.
+- It sees the names of programs and files, never what is in them. It has no network code and takes no commands.
+- It reports to your Windows account only, and leaves out the folders of other people on the same PC. Any program you run yourself could listen to those names too.
+- After updating VaultGuard, the setting tells you if the service has a newer version.
+
+Switch it off in the same place to remove it, or remove **VaultGuard file writes helper** in Windows' list of installed apps.
+
+**To remove VaultGuard:** switch off **Name quick programs too**, put back anything you want from quarantine, turn on again any startup programs you switched off, and turn off decoy files and **Start VaultGuard with Windows**. Exit it, then delete its folder and `%LOCALAPPDATA%\VaultGuard`.
 
 ## What it can't do
 
 - **Stop everything.** Malware with administrator rights, or hidden inside your real browser, gets past it. The guard also depends on timing. The gaps the tests found are [fixed](docs/how-it-works.md#rare-problems-the-tests-found), but there may be others.
 - **Guard files that are in use.** While an app keeps a file open, another program can read that file. For Chrome-type browsers, `Local State`, which holds the key to the saved passwords, was still guarded in the tests while the stand-in browser was running.
-- **Always name the writer.** A program that writes a small file and closes it at once shows as unknown, because Windows doesn't say who changed a file.
+- **Always name the writer.** A program that writes a small file and closes it at once shows as unknown, unless you switch on the [optional service](#name-quick-programs-too). Without it, the list names programs that had the file open just after it changed. That is usually the writer, but it can also be one that was only reading, or that wrote the same file within the last second or so.
 - **Name programs with higher rights.** While the vault's own app is closed, programs it can't identify are refused.
 - **Work next to another vault guard,** such as antitheft. Each sees the other as a stranger, so use one at a time.
 
@@ -95,7 +112,7 @@ VaultGuard has no network code and no account. Its settings, lists and quarantin
 
 ## How it works
 
-VaultGuard runs without administrator rights and without a driver. It uses a Windows feature that pauses a program at the moment it opens a file, which leaves time to check who is asking. [How the guard works](docs/how-it-works.md) explains it step by step.
+VaultGuard runs without administrator rights and without a driver. Only installing or removing the optional service needs permission. It uses a Windows feature that pauses a program at the moment it opens a file, which leaves time to check who is asking. [How the guard works](docs/how-it-works.md) explains it step by step.
 
 ## Tests
 
@@ -109,7 +126,7 @@ You can also run them in Windows Sandbox. This is prepared but hasn't been tried
 2. Open `sandbox\VaultGuardTest.wsb`.
 3. Read `sandbox\results\results.txt`.
 
-**Not tested yet:** real browsers, wallets and password managers, Windows 11, an account without administrator rights, clicking through the buttons and alerts, the tray icon, and finding real malware.
+**Not tested yet:** real browsers, wallets and password managers, Windows 11, an account without administrator rights, clicking through the buttons and alerts, the tray icon, the optional service after a real restart of Windows, and finding real malware.
 
 **Releases** are built by GitHub from the public code, not on anyone's PC. A release appears only after all tests pass and the finished download has been started once.
 
