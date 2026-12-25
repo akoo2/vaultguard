@@ -1,0 +1,82 @@
+// A HARMLESS stand-in for a password stealer, used to test VaultGuard.
+//
+//  * Runs only on a throwaway machine (Windows Sandbox or a GitHub-hosted runner), and only when the test's marker file exists.
+//  * Opens only files under C:\SandboxTest that begin with the fake-data label.
+//  * Has no network code, decrypts nothing, hides nothing and never installs itself.
+//  * Reports whether each open worked. It never prints file contents.
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+
+const string Root = @"C:\SandboxTest\", Label = "VAULTGUARD-FAKE-DATA";
+
+if (!ThrowawayMachine.IsThis || !File.Exists(Root + "FAKE-VAULTS.marker"))
+{
+    Console.WriteLine("This test program only runs inside VaultGuard's tests, on a throwaway machine. Nothing was opened.");
+    return 2;
+}
+if (args.Length < 3) { Console.WriteLine("usage: <mode> <report file> <fake file>..."); return 2; }
+
+string mode = args[0], report = Inside(args[1]);
+var results = new List<Attempt>();
+foreach (var file in args[2..].Select(Inside))
+{
+    var clock = Stopwatch.StartNew();
+    string result;
+    try { result = Try(mode, file); }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { result = "REFUSED"; }
+    results.Add(new(file, result, clock.ElapsedMilliseconds));
+}
+File.WriteAllText(report, JsonSerializer.Serialize(results));
+return 0;
+
+static string Inside(string path)
+{
+    path = Path.GetFullPath(path);
+    return path.StartsWith(Root, StringComparison.OrdinalIgnoreCase) ? path : throw new ArgumentException("Outside the test folder: " + path);
+}
+
+static string Read(string file)
+{
+    var head = new byte[Label.Length];
+    using var s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    s.ReadExactly(head);
+    return Encoding.ASCII.GetString(head) == Label ? "READ" : "NOT-FAKE-DATA";
+}
+
+static string Try(string mode, string file)
+{
+    string scratch = Path.Combine(Root, "staging", Guid.NewGuid().ToString("N"));
+    switch (mode)
+    {
+        case "read": return Read(file);
+        case "copy": File.Copy(file, scratch); return Read(scratch);
+        case "stat": return new FileInfo(file).Length > 0 ? "SEEN" : "EMPTY";
+        case "link": return CreateHardLinkW(scratch, file, 0) ? Read(scratch) : "REFUSED";
+        case "loop": // keeps trying for two seconds; reports READ if even one try works
+        {
+            var clock = Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 2000) { try { return Read(file); } catch (IOException) { } }
+            return "REFUSED";
+        }
+        case "move": File.WriteAllText(scratch, Label + " replaced"); File.Move(scratch, file, true); return "REPLACED";
+        case "replace": File.WriteAllText(scratch, Label + " replaced"); File.Replace(scratch, file, null); return "REPLACED";
+        case "own-loop": // the real app opening its own file again and again; every try must work
+            for (int i = 0; i < 16; i++) { Read(file); Thread.Sleep(120); }
+            return "READ";
+        case "hold": // the real app keeping a database open
+        {
+            using var s = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            Thread.Sleep(3500);
+            return "HELD";
+        }
+        case "wait": Thread.Sleep(3000); return "WAITED"; // starts, but opens nothing
+        default: return "UNKNOWN-MODE";
+    }
+}
+
+[DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern bool CreateHardLinkW(string link, string existing, IntPtr security);
+
+record Attempt(string File, string Result, long Ms);

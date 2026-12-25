@@ -1,0 +1,51 @@
+name: Test on a throwaway machine
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [Lease, Batch, Features]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Compile
+        shell: pwsh
+        run: |
+          dotnet publish tests/SandboxTests -c Release -o out/tests -v q --nologo; if ($LASTEXITCODE) { exit 1 }
+          dotnet publish tests/PretendStealer -c Release -o out/tests/stealer -v q --nologo; if ($LASTEXITCODE) { exit 1 }
+          dotnet publish src/VaultGuard.App -c Release -o out/app -v q --nologo; if ($LASTEXITCODE) { exit 1 }
+      - name: Test
+        timeout-minutes: 6
+        shell: pwsh
+        run: out/tests/SandboxTests.exe ${{ matrix.group }}
+      - name: Results
+        if: always()
+        shell: pwsh
+        run: Get-Content C:\Results\progress.txt -ErrorAction SilentlyContinue
+      - name: Pictures of the app
+        if: matrix.group == 'Features' && !cancelled()
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $p = Start-Process out/app/VaultGuard.exe -ArgumentList '--home','C:\SandboxTest\FakeProfile','--screenshots','C:\Results\screens' -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); Write-Error 'The app did not close by itself' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ matrix.group }}
+          path: C:\Results
+          retention-days: 7

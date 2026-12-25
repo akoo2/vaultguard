@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup><ProjectReference Include="..\..\src\VaultGuard.Core\VaultGuard.Core.csproj" /></ItemGroup>
+  <ItemGroup><Compile Include="..\ThrowawayMachine.cs" /></ItemGroup>
+</Project>

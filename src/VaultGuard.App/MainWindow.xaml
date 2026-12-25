@@ -1,0 +1,151 @@
+<Window x:Class="VaultGuard.App.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="VaultGuard" Width="1040" Height="720" MinWidth="820" MinHeight="560"
+        WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <DataTemplate x:Key="ActivityRow">
+            <Border Style="{StaticResource Card}">
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock TextWrapping="Wrap"><Run Text="{Binding Program, Mode=OneWay}" FontWeight="SemiBold" /><Run Text=" → " /><Run Text="{Binding VaultName, Mode=OneWay}" /><Run Text="  " /><Run Text="{Binding FileName, Mode=OneWay}" /></TextBlock>
+                        <TextBlock Style="{StaticResource Quiet}" Text="{Binding ReasonText}" FontSize="12" />
+                        <TextBlock Style="{StaticResource Quiet}" Text="{Binding ProgramPath}" FontSize="12" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="16,0,0,0">
+                        <TextBlock Text="{Binding OutcomeText}" HorizontalAlignment="Right" />
+                        <TextBlock Style="{StaticResource Quiet}" Text="{Binding Time, StringFormat='{}{0:d MMM HH:mm:ss}'}" HorizontalAlignment="Right" FontSize="12" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+        <Style x:Key="Rows" TargetType="ItemsControl">
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ItemsControl">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False" Padding="0,0,12,0"><ItemsPresenter /></ScrollViewer>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+    </Window.Resources>
+
+    <TabControl x:Name="Tabs" TabStripPlacement="Left" Margin="8" SelectionChanged="OnTab">
+        <TabItem Header="Home">
+            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="24,16">
+                <TextBlock x:Name="Status" Style="{StaticResource H1}" />
+                <TextBlock x:Name="StatusDetail" Style="{StaticResource Quiet}" />
+                <WrapPanel Margin="0,16,0,0">
+                    <Button x:Name="BlockAll" Content="Turn on blocking for found vaults" Click="OnBlockAll" Margin="0,0,8,0" />
+                    <Button Content="Back to watch only" Click="OnWatchAll" />
+                </WrapPanel>
+                <StackPanel x:Name="FrozenPanel" Visibility="Collapsed">
+                    <TextBlock Style="{StaticResource H2}" Text="Frozen programs" />
+                    <ItemsControl x:Name="FrozenList"><ItemsControl.ItemTemplate><DataTemplate>
+                        <Border Style="{StaticResource Card}"><DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Content="End it" Click="OnEndFrozen" Margin="0,0,8,0" /><Button Content="Let it continue" Click="OnContinueFrozen" />
+                            </StackPanel>
+                            <StackPanel><TextBlock Text="{Binding Program}" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Quiet}" Text="{Binding ReasonText}" /></StackPanel>
+                        </DockPanel></Border>
+                    </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                </StackPanel>
+                <TextBlock Style="{StaticResource H2}" Text="Needs a look" />
+                <TextBlock x:Name="NoAlerts" Style="{StaticResource Quiet}" Text="Nothing right now." />
+                <ItemsControl x:Name="RecentAlerts" ItemTemplate="{StaticResource ActivityRow}" />
+                <TextBlock Style="{StaticResource H2}" Text="What VaultGuard can't do" />
+                <TextBlock Style="{StaticResource Quiet}" Text="It can't stop malware that has administrator rights or hides inside your real browser. While an app is open, the files it keeps open can't be guarded. Keep your antivirus on." />
+            </StackPanel></ScrollViewer>
+        </TabItem>
+
+        <TabItem Header="Vaults">
+            <DockPanel Margin="24,16">
+                <StackPanel DockPanel.Dock="Top">
+                    <TextBlock Style="{StaticResource H1}" Text="Vaults" />
+                    <TextBlock Style="{StaticResource Quiet}" Text="Watch only shows who opens a vault. Block lets in only the vault's own app and programs you trust." />
+                    <WrapPanel Margin="0,12"><Button Content="Add a file" Click="OnAddFile" Margin="0,0,8,0" /><Button Content="Add a folder" Click="OnAddFolder" Margin="0,0,16,0" />
+                        <CheckBox x:Name="ShowAll" Content="Show apps I don't have" Click="OnShowAll" /></WrapPanel>
+                </StackPanel>
+                <ItemsControl x:Name="VaultList" Style="{StaticResource Rows}"><ItemsControl.ItemTemplate><DataTemplate>
+                    <Border Style="{StaticResource Card}"><DockPanel>
+                        <ComboBox DockPanel.Dock="Right" Width="150" SelectedIndex="{Binding ModeIndex, Mode=OneTime}" SelectionChanged="OnMode" VerticalAlignment="Center" AutomationProperties.Name="{Binding Name}">
+                            <ComboBoxItem Content="Off" /><ComboBoxItem Content="Watch only" /><ComboBoxItem Content="Block" />
+                        </ComboBox>
+                        <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Quiet}" Text="{Binding Detail}" FontSize="12" /></StackPanel>
+                    </DockPanel></Border>
+                </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+            </DockPanel>
+        </TabItem>
+
+        <TabItem Header="Activity">
+            <DockPanel Margin="24,16">
+                <StackPanel DockPanel.Dock="Top"><TextBlock Style="{StaticResource H1}" Text="Activity" />
+                    <TextBlock Style="{StaticResource Quiet}" Margin="0,0,0,12" Text="Who opened your vaults, newest first. This list stays on your computer." /></StackPanel>
+                <ItemsControl x:Name="ActivityList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource ActivityRow}" />
+            </DockPanel>
+        </TabItem>
+
+        <TabItem Header="Startup">
+            <DockPanel Margin="24,16">
+                <StackPanel DockPanel.Dock="Top"><TextBlock Style="{StaticResource H1}" Text="Startup" />
+                    <TextBlock Style="{StaticResource Quiet}" Margin="0,0,0,12" Text="Programs that start with Windows. Malware often hides here. Switching one off can be undone. Scheduled tasks and services aren't listed." /></StackPanel>
+                <ItemsControl x:Name="StartupList" Style="{StaticResource Rows}"><ItemsControl.ItemTemplate><DataTemplate>
+                    <Border Style="{StaticResource Card}"><DockPanel>
+                        <Button DockPanel.Dock="Right" Content="{Binding Action}" Click="OnStartup" VerticalAlignment="Center" />
+                        <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Quiet}" Text="{Binding Command}" FontSize="12" />
+                            <TextBlock Style="{StaticResource Quiet}" Text="{Binding Notes}" FontSize="12" /></StackPanel>
+                    </DockPanel></Border>
+                </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+            </DockPanel>
+        </TabItem>
+
+        <TabItem Header="Scan">
+            <DockPanel Margin="24,16">
+                <StackPanel DockPanel.Dock="Top"><TextBlock Style="{StaticResource H1}" Text="Scan" />
+                    <TextBlock Style="{StaticResource Quiet}" Text="Asks your installed antivirus about each file and adds simple warning signs. &quot;Nothing found&quot; doesn't prove a file is safe." />
+                    <WrapPanel Margin="0,12"><Button x:Name="ScanDownloads" Content="Scan Downloads" Click="OnScanDownloads" Margin="0,0,8,0" /><Button x:Name="ScanPick" Content="Choose files" Click="OnScanPick" Margin="0,0,16,0" />
+                        <TextBlock x:Name="ScanStatus" Style="{StaticResource Quiet}" VerticalAlignment="Center" /></WrapPanel></StackPanel>
+                <ItemsControl x:Name="ScanList" Style="{StaticResource Rows}"><ItemsControl.ItemTemplate><DataTemplate>
+                    <Border Style="{StaticResource Card}"><DockPanel>
+                        <Button DockPanel.Dock="Right" Content="{Binding Action}" Click="OnScanAction" VerticalAlignment="Center" />
+                        <StackPanel><TextBlock Text="{Binding Title}" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Quiet}" Text="{Binding Notes}" FontSize="12" /><TextBlock Style="{StaticResource Quiet}" Text="{Binding Path}" FontSize="12" /></StackPanel>
+                    </DockPanel></Border>
+                </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+            </DockPanel>
+        </TabItem>
+
+        <TabItem Header="Health check">
+            <DockPanel Margin="24,16">
+                <StackPanel DockPanel.Dock="Top"><TextBlock Style="{StaticResource H1}" Text="Health check" />
+                    <TextBlock Style="{StaticResource Quiet}" Margin="0,0,0,12" Text="VaultGuard only reads these settings. You change them in Windows Security." /></StackPanel>
+                <ItemsControl x:Name="HealthList" Style="{StaticResource Rows}"><ItemsControl.ItemTemplate><DataTemplate>
+                    <Border Style="{StaticResource Card}"><DockPanel><TextBlock DockPanel.Dock="Right" Text="{Binding StateText}" Margin="16,0,0,0" />
+                        <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Quiet}" Text="{Binding Detail}" /></StackPanel></DockPanel></Border>
+                </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+            </DockPanel>
+        </TabItem>
+
+        <TabItem Header="I was hacked">
+            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="24,16">
+                <TextBlock Style="{StaticResource H1}" Text="If something was stolen" />
+                <TextBlock Style="{StaticResource Quiet}" Margin="0,0,0,12" Text="Work from top to bottom. Use a different device you trust, because this one may still be watched." />
+                <ItemsControl x:Name="HelpList"><ItemsControl.ItemTemplate><DataTemplate>
+                    <Border Style="{StaticResource Card}"><TextBlock Text="{Binding}" TextWrapping="Wrap" /></Border>
+                </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+            </StackPanel></ScrollViewer>
+        </TabItem>
+
+        <TabItem Header="Settings">
+            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="24,16">
+                <TextBlock Style="{StaticResource H1}" Text="Settings" />
+                <CheckBox x:Name="SetFreeze" Content="Freeze a program that behaves like a stealer (only in vaults set to Block)" Click="OnSetting" />
+                <CheckBox x:Name="SetClipboard" Content="Warn about swapped crypto addresses and scam commands" Click="OnSetting" />
+                <CheckBox x:Name="SetBrowser" Content="Warn when a browser is started under remote control" Click="OnSetting" />
+                <CheckBox x:Name="SetStartup" Content="Warn about new startup programs" Click="OnSetting" />
+                <CheckBox x:Name="SetDecoys" Content="Put decoy files in Documents\Wallet backup" Click="OnDecoys" />
+                <CheckBox x:Name="SetAutoStart" Content="Start VaultGuard with Windows" Click="OnAutoStart" />
+                <TextBlock Style="{StaticResource H2}" Text="Programs you trust" />
+                <TextBlock x:Name="NoTrust" Style="{StaticResource Quiet}" Text="None. You can trust a program from an alert." />
+                <ItemsControl x:Name="TrustList"><ItemsControl.ItemTemplate><DataTemplate>
+                    <Border Style="{StaticResource Card}"><DockPanel><Button DockPanel.Dock="Right" Content="Remove" Click="OnUntrust" />
+                        <StackPanel><TextBlock Text="{Binding ProgramPath}" TextWrapping="Wrap" /><TextBlock Style="{StaticResource Quiet}" Text="{Binding VaultId}" FontSize="12" /></StackPanel></DockPanel></Border>
+                </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+            </StackPanel></ScrollViewer>
+        </TabItem>
+    </TabControl>
+</Window>

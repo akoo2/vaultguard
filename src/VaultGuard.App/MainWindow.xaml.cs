@@ -1,0 +1,369 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace VaultGuard.App;
+
+public sealed record VaultRow(Vault Vault, int ModeIndex, string Detail) { public string Name => Vault.Name; }
+public sealed record StartupRow(StartupEntry Entry, bool Disabled, string Notes)
+{
+    public string Name => Entry.Name;
+    public string Command => Entry.Command;
+    public string Action => Disabled ? "Switch back on" : "Switch off";
+}
+public sealed record ScanRow(string Title, string Notes, string Path, string Action, ScanResult? Result, QuarantinedFile? Item);
+
+public partial class MainWindow : Window
+{
+    const string AutoRun = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    static App Host => App.Current;
+    readonly ObservableCollection<ActivityEvent> _activity = [], _alerts = [], _frozen = [];
+    readonly ClipboardJudge _clipboard = new();
+    readonly BrowserWatch _browsers = new();
+    readonly StartupMonitor _startup;
+    readonly Quarantine _quarantine;
+    readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(2) };
+    int _ticks;
+    bool _checking;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _startup = new(Host.Settings, Host.Folders.Data);
+        _quarantine = new(Host.Folders.Data);
+        foreach (var e in Host.Log.Recent(200)) _activity.Insert(0, e);
+        ActivityList.ItemsSource = _activity;
+        RecentAlerts.ItemsSource = _alerts;
+        FrozenList.ItemsSource = _frozen;
+        HelpList.ItemsSource = new[]
+        {
+            "1. Disconnect this computer from the internet.",
+            "2. On a clean device, change your email password first and sign out of all sessions. Your email can reset everything else.",
+            "3. If you have a crypto wallet, create a new one with a new seed phrase on a clean device and move your funds there. Changing the old wallet's password isn't enough.",
+            "4. Sign out everywhere and change passwords for your bank, exchanges, Discord, Steam and social accounts. Signing out matters, because stolen cookies can work without a password.",
+            "5. Turn on two-step sign-in, using an app or security key where you can.",
+            "6. Tell your bank if cards or bank logins were saved in the browser.",
+            "7. Run a full scan and a Microsoft Defender Offline scan. The safest fix is to reinstall Windows.",
+        };
+        var s = Host.Settings;
+        (SetFreeze.IsChecked, SetClipboard.IsChecked, SetBrowser.IsChecked, SetStartup.IsChecked, SetDecoys.IsChecked) =
+            (s.FreezeOnTheftPattern, s.ClipboardGuard, s.BrowserGuard, s.StartupMonitor, s.DecoysOn);
+        using (var run = Registry.CurrentUser.OpenSubKey(AutoRun)) SetAutoStart.IsChecked = run?.GetValue("VaultGuard") != null;
+        Closing += OnClosingToTray;
+    }
+
+    // ---- Live updates ----
+
+    public void StartWatching()
+    {
+        var source = HwndSource.FromHwnd(new WindowInteropHelper(this).EnsureHandle());
+        source!.AddHook(OnMessage);
+        AddClipboardFormatListener(source.Handle);
+        _timer.Tick += async (_, _) => await Tick();
+        _timer.Start();
+        RefreshHome();
+    }
+
+    async Task Tick()
+    {
+        RefreshHome();
+        if (_checking) return;
+        _checking = true;
+        try
+        {
+            bool startup = Host.Settings.StartupMonitor && _ticks++ % 8 == 0, browsers = Host.Settings.BrowserGuard;
+            var (events, entries) = await Task.Run(() => (browsers ? _browsers.Check() : [], startup ? _startup.FindNew().Select(e => (e, StartupMonitor.Signs(e))).ToList() : []));
+            foreach (var e in events) { Host.Log.Add(e); OnActivity(e); }
+            foreach (var (entry, signs) in entries)
+                AlertWindow.Raise(new("startup|" + entry.Key, signs.Count > 1, "New program starts with Windows", $"{entry.Name} was added to startup. That's normal if you just installed it.",
+                    entry.Command + "\n" + string.Join("; ", signs), entry.NeedsAdmin ? [] : [new("Switch it off", () => _startup.Disable(entry))]));
+        }
+        finally { _checking = false; }
+    }
+
+    public void OnActivity(ActivityEvent e)
+    {
+        _activity.Insert(0, e);
+        while (_activity.Count > 500) _activity.RemoveAt(_activity.Count - 1);
+        if (e.Severity == Severity.Info) return;
+        _alerts.Insert(0, e);
+        while (_alerts.Count > 10) _alerts.RemoveAt(_alerts.Count - 1);
+        if (e.Outcome == Outcome.Frozen && !_frozen.Any(f => f.Pid == e.Pid && f.Created == e.Created)) _frozen.Add(e);
+        RefreshHome();
+        if (e.Outcome is Outcome.AllowedOwner) return;
+
+        string did = e.Outcome switch
+        {
+            Outcome.Frozen => "VaultGuard froze it. Decide what happens next.",
+            Outcome.Refused => "VaultGuard refused. The program is still running.",
+            _ => "It wasn't stopped, because this is watch only."
+        };
+        var buttons = new List<AlertButton>();
+        if (e.Pid != 0) buttons.Add(new("End program", () => End(e)));
+        if (e.Outcome == Outcome.Frozen) buttons.Add(new("Let it continue", () => Continue(e)));
+        if (e.VaultId.Length > 0 && e.ProgramPath.Length > 0 && e.Severity != Severity.Critical)
+        {
+            buttons.Add(new("Allow for 10 minutes", () => Host.Engine.Trust(e.ProgramPath, e.VaultId, false)));
+            buttons.Add(new("Always allow", () =>
+            {
+                if (!Host.Engine.Trust(e.ProgramPath, e.VaultId, true))
+                    MessageBox.Show($"{e.Program} runs scripts from anyone, so it was allowed for 10 minutes only.", "VaultGuard");
+            }));
+        }
+        string details = string.Join("\n", new[] { e.ProgramPath, "Publisher: " + e.Signer, e.StartedBy.Length > 0 ? "Started by: " + e.StartedBy : "", e.ReasonText }.Where(x => x.Length > 0));
+        AlertWindow.Raise(new($"{e.ProgramPath}|{(e.Severity == Severity.Critical ? "pattern" : e.VaultId)}|{e.Outcome}", e.Severity == Severity.Critical,
+            e.Severity == Severity.Critical ? $"{e.Program} acts like a password stealer" : $"{e.Program} tried to open {e.VaultName}", did, details, [.. buttons]));
+    }
+
+    public void OnProblem(string message) => StatusDetail.ToolTip = "Last problem: " + message;
+
+    void RefreshHome()
+    {
+        var found = Host.Engine.Vaults.Where(v => Host.Engine.Coverage(v.Id).Total > 0).ToList();
+        int blocking = found.Count(v => Host.Settings.ModeOf(v.Id) == VaultMode.Block);
+        Status.Text = found.Count == 0 ? "No vaults found yet" : blocking == 0 ? "Watching only, not blocking" : $"Blocking strangers from {blocking} of {found.Count} vaults";
+        var (guarded, total) = found.Aggregate((0, 0), (a, v) => { var c = Host.Engine.Coverage(v.Id); return (a.Item1 + c.Guarded, a.Item2 + c.Total); });
+        StatusDetail.Text = found.Count == 0 ? "VaultGuard didn't find a browser, wallet or messenger it knows. You can add your own files under Vaults."
+            : $"{guarded} of {total} files are guarded right now. Files an app has open can't be guarded until it closes them.";
+        BlockAll.IsEnabled = found.Any(v => !v.SharedByTools && Host.Settings.ModeOf(v.Id) == VaultMode.Watch);
+        NoAlerts.Visibility = _alerts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        FrozenPanel.Visibility = _frozen.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ---- Frozen programs ----
+
+    void End(ActivityEvent e)
+    {
+        if (!Programs.End(e.Pid, e.Created) && Programs.PathOf(e.Pid) == e.ProgramPath) throw new InvalidOperationException("Windows didn't allow VaultGuard to end this program.");
+        Forget(e);
+    }
+    void Continue(ActivityEvent e) { Programs.Unfreeze(e.Pid, e.Created); Forget(e); }
+    void Forget(ActivityEvent e)
+    {
+        foreach (var f in _frozen.Where(f => f.Pid == e.Pid && f.Created == e.Created).ToList()) _frozen.Remove(f);
+        RefreshHome();
+    }
+    void OnEndFrozen(object s, RoutedEventArgs e) => End(Item<ActivityEvent>(s));
+    void OnContinueFrozen(object s, RoutedEventArgs e) => Continue(Item<ActivityEvent>(s));
+
+    public bool SettleFrozen()
+    {
+        if (_frozen.Count == 0) return true;
+        var answer = MessageBox.Show($"{_frozen.Count} program(s) are still frozen. End them before closing?\n\nYes ends them. No lets them continue.", "VaultGuard", MessageBoxButton.YesNoCancel);
+        if (answer == MessageBoxResult.Cancel) return false;
+        foreach (var f in _frozen.ToList()) if (answer == MessageBoxResult.Yes) End(f); else Continue(f);
+        return true;
+    }
+
+    void OnClosingToTray(object? s, CancelEventArgs e) { e.Cancel = true; Hide(); }
+
+    // ---- Pages ----
+
+    static T Item<T>(object sender) => (T)((FrameworkElement)sender).DataContext;
+
+    void OnTab(object s, SelectionChangedEventArgs e) { if (e.OriginalSource == Tabs && IsInitialized) LoadTab(); }
+
+    async void LoadTab()
+    {
+        switch ((Tabs.SelectedItem as TabItem)?.Header as string)
+        {
+            case "Vaults": LoadVaults(); break;
+            case "Startup": await LoadStartup(); break;
+            case "Scan": if (ScanList.ItemsSource is null) LoadQuarantine(); break;
+            case "Health check": HealthList.ItemsSource = await Task.Run(HealthCheck.Run); break;
+            case "Settings":
+                lock (Host.Settings.Trust) TrustList.ItemsSource = Host.Settings.Trust.Where(t => t.ExpiresUtc is null || t.ExpiresUtc > DateTime.UtcNow).ToList();
+                NoTrust.Visibility = TrustList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                break;
+        }
+    }
+
+    void LoadVaults() => VaultList.ItemsSource = Host.Engine.Vaults.Where(v => !v.IsDecoy || Host.Settings.DecoysOn).Select(v =>
+        {
+            var (guarded, total) = Host.Engine.Coverage(v.Id);
+            var mode = Host.Settings.ModeOf(v.Id);
+            return (total, mode, Row: new VaultRow(v, (int)mode, v.Category + " · " + (mode == VaultMode.Off ? "Not watched" : total == 0 ? "Not found on this computer" : $"{guarded} of {total} files guarded right now")));
+        })
+        .Where(x => x.total > 0 || x.mode == VaultMode.Off || ShowAll.IsChecked == true).Select(x => x.Row).ToList();
+
+    void OnShowAll(object s, RoutedEventArgs e) => LoadVaults();
+
+    void OnMode(object s, SelectionChangedEventArgs e)
+    {
+        var box = (ComboBox)s;
+        if (!box.IsLoaded || box.DataContext is not VaultRow row) return;
+        var mode = (VaultMode)box.SelectedIndex;
+        if (mode == Host.Settings.ModeOf(row.Vault.Id)) return;
+        if (mode == VaultMode.Block && row.Vault.SharedByTools && MessageBox.Show(
+                $"Git, ssh and cloud tools read {row.Vault.Name}. Blocking stops them until you allow each one. Block anyway?", "VaultGuard", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+        {
+            box.SelectedIndex = (int)Host.Settings.ModeOf(row.Vault.Id);
+            return;
+        }
+        Host.Settings.Modes[row.Vault.Id] = mode;
+        Host.Settings.Save();
+        RefreshHome();
+    }
+
+    void SetAll(VaultMode mode)
+    {
+        foreach (var v in Host.Engine.Vaults.Where(v => !v.SharedByTools && Host.Engine.Coverage(v.Id).Total > 0)) Host.Settings.Modes[v.Id] = mode;
+        Host.Settings.Save();
+        RefreshHome();
+    }
+    void OnBlockAll(object s, RoutedEventArgs e) => SetAll(VaultMode.Block);
+    void OnWatchAll(object s, RoutedEventArgs e) => SetAll(VaultMode.Watch);
+
+    void OnAddFile(object s, RoutedEventArgs e) { var d = new OpenFileDialog { Title = "Choose a file to guard" }; if (d.ShowDialog(this) == true) AddVault(d.FileName); }
+    void OnAddFolder(object s, RoutedEventArgs e) { var d = new OpenFolderDialog { Title = "Choose a folder to guard" }; if (d.ShowDialog(this) == true) AddVault(d.FolderName); }
+    void AddVault(string path)
+    {
+        var program = new OpenFileDialog { Title = "Which program may open it? Cancel for none", Filter = "Programs|*.exe" };
+        var vault = new CustomVault { Name = Path.GetFileName(path), PathToGuard = path };
+        if (program.ShowDialog(this) == true) vault.AllowedPrograms.Add(program.FileName);
+        Host.Settings.CustomVaults.Add(vault);
+        Host.Settings.Save();
+        Host.Engine.Refresh();
+        LoadVaults();
+    }
+
+    async Task LoadStartup() => StartupList.ItemsSource = await Task.Run(() =>
+        Host.Settings.DisabledStartup.Select(d => new StartupRow(d, true, "Switched off by you"))
+            .Concat(StartupMonitor.List().Select(x => new StartupRow(x, false, string.Join("; ", StartupMonitor.Signs(x))))).ToList());
+
+    async void OnStartup(object s, RoutedEventArgs e)
+    {
+        var row = Item<StartupRow>(s);
+        try { if (row.Disabled) _startup.Restore(row.Entry); else _startup.Disable(row.Entry); }
+        catch (Exception x) when (x is System.Security.SecurityException or UnauthorizedAccessException) { MessageBox.Show("This one was added for all users, so changing it needs administrator rights. Use Task Manager's Startup page.", "VaultGuard"); }
+        catch (Exception x) when (x is IOException or InvalidOperationException or ArgumentException) { MessageBox.Show(x.Message, "VaultGuard"); }
+        await LoadStartup();
+    }
+
+    void LoadQuarantine() => ScanList.ItemsSource = _quarantine.List().Select(q => new ScanRow("In quarantine", q.Why, q.OriginalPath, "Put it back", null, q)).ToList();
+
+    void OnScanDownloads(object s, RoutedEventArgs e)
+    {
+        string dir = Path.Combine(Host.Folders.Profile, "Downloads");
+        ScanFiles(Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 3, IgnoreInaccessible = true }).Take(1000).ToList() : []);
+    }
+    void OnScanPick(object s, RoutedEventArgs e) { var d = new OpenFileDialog { Multiselect = true }; if (d.ShowDialog(this) == true) ScanFiles([.. d.FileNames]); }
+
+    async void ScanFiles(List<string> files)
+    {
+        ScanDownloads.IsEnabled = ScanPick.IsEnabled = false;
+        try
+        {
+            var progress = new Progress<int>(n => ScanStatus.Text = $"Scanning {n} of {files.Count}…");
+            var results = await Task.Run(() =>
+            {
+                using var scanner = new Scanner();
+                return files.Select((f, i) => { ((IProgress<int>)progress).Report(i + 1); return scanner.Scan(f); }).ToList();
+            });
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            int bad = results.Count(r => r.Verdict == Verdict.Malware), look = results.Count(r => r.Verdict == Verdict.LookCloser), skipped = results.Count(r => r.Verdict == Verdict.NotScanned);
+            ScanStatus.Text = $"{files.Count} files: {bad} malware, {look} to look at, {skipped} not scanned";
+            ScanList.ItemsSource = results.Where(r => r.Verdict != Verdict.NothingFound).OrderBy(r => r.Verdict == Verdict.Malware ? 0 : r.Verdict == Verdict.LookCloser ? 1 : 2)
+                .Select(r => new ScanRow($"{r.VerdictText}: {Path.GetFileName(r.File)}", r.NotesText, r.File, "Quarantine", r, null)).ToList();
+        }
+        finally { ScanDownloads.IsEnabled = ScanPick.IsEnabled = true; }
+    }
+
+    void OnScanAction(object s, RoutedEventArgs e)
+    {
+        var row = Item<ScanRow>(s);
+        try
+        {
+            if (row.Item != null)
+            {
+                if (MessageBox.Show($"Put {row.Path} back? Only do this if you're sure it's safe.", "VaultGuard", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                _quarantine.Restore(row.Item);
+            }
+            else if (row.Result != null) _quarantine.Add(row.Result.File, row.Result.VerdictText + ": " + row.Notes);
+            LoadQuarantine();
+        }
+        catch (Exception x) when (x is IOException or UnauthorizedAccessException or InvalidOperationException) { MessageBox.Show(x.Message, "VaultGuard"); }
+    }
+
+    // ---- Settings ----
+
+    void OnSetting(object s, RoutedEventArgs e)
+    {
+        var set = Host.Settings;
+        (set.FreezeOnTheftPattern, set.ClipboardGuard, set.BrowserGuard, set.StartupMonitor) =
+            (SetFreeze.IsChecked == true, SetClipboard.IsChecked == true, SetBrowser.IsChecked == true, SetStartup.IsChecked == true);
+        set.Save();
+    }
+
+    void OnDecoys(object s, RoutedEventArgs e)
+    {
+        Host.Settings.DecoysOn = SetDecoys.IsChecked == true;
+        Host.Settings.Save();
+        if (Host.Settings.DecoysOn) Decoys.Create(Host.Folders);
+        Host.Engine.Refresh(); // stops guarding them first when switched off
+        if (!Host.Settings.DecoysOn) Decoys.Remove(Host.Folders);
+    }
+
+    void OnAutoStart(object s, RoutedEventArgs e)
+    {
+        using var run = Registry.CurrentUser.CreateSubKey(AutoRun);
+        if (SetAutoStart.IsChecked == true) run.SetValue("VaultGuard", $"\"{Environment.ProcessPath}\" --tray"); else run.DeleteValue("VaultGuard", false);
+    }
+
+    void OnUntrust(object s, RoutedEventArgs e)
+    {
+        lock (Host.Settings.Trust) Host.Settings.Trust.Remove(Item<TrustRule>(s));
+        Host.Settings.Save();
+        LoadTab();
+    }
+
+    // ---- Clipboard ----
+
+    [DllImport("user32")] static extern bool AddClipboardFormatListener(IntPtr window);
+    [DllImport("user32")] static extern bool GetLastInputInfo(ref LastInput info);
+    [StructLayout(LayoutKind.Sequential)] struct LastInput { public uint Size, Tick; }
+
+    IntPtr OnMessage(IntPtr window, int message, IntPtr w, IntPtr l, ref bool handled)
+    {
+        if (message == 0x031D && Host.Settings.ClipboardGuard) Dispatcher.BeginInvoke(OnClipboard, DispatcherPriority.Background);
+        return 0;
+    }
+
+    void OnClipboard()
+    {
+        string text;
+        try { text = Clipboard.ContainsText() ? Clipboard.GetText() : ""; }
+        catch (COMException) { return; } // another program has the clipboard open; the next change is checked
+        var input = new LastInput { Size = 8 };
+        GetLastInputInfo(ref input);
+        if (_clipboard.Changed(text, DateTime.UtcNow, TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - input.Tick))) is not { } warning) return;
+        AlertWindow.Raise(new("clipboard|" + warning.Title + text.GetHashCode(), true, warning.Title, warning.Message, "",
+            warning.Original is { } old ? [new("Put my address back", () => { _clipboard.Expect(old); Clipboard.SetText(old); })] : [new("Clear the clipboard", Clipboard.Clear)]));
+    }
+
+    // ---- Used by the Sandbox test to show what each page looks like ----
+
+    public async Task SaveScreenshots(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        foreach (TabItem tab in Tabs.Items)
+        {
+            Tabs.SelectedItem = tab;
+            await Task.Delay(900);
+            var image = new RenderTargetBitmap((int)ActualWidth, (int)ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+            image.Render(this);
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(image));
+            using var file = File.Create(Path.Combine(folder, $"{Tabs.Items.IndexOf(tab)} {tab.Header}.png"));
+            png.Save(file);
+        }
+        Host.Quit();
+    }
+}

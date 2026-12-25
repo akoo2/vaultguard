@@ -1,0 +1,13 @@
+<Window x:Class="VaultGuard.App.AlertWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="VaultGuard alert" Width="440" SizeToContent="Height" MaxHeight="620"
+        ResizeMode="NoResize" Topmost="True" ShowActivated="False" ShowInTaskbar="False">
+    <StackPanel Margin="20">
+        <StackPanel Orientation="Horizontal">
+            <Border x:Name="Bar" Width="4" CornerRadius="2" Margin="0,2,12,2" />
+            <TextBlock x:Name="Heading" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="370" />
+        </StackPanel>
+        <TextBlock x:Name="Body" TextWrapping="Wrap" Margin="0,12,0,0" />
+        <TextBlock x:Name="Details" Style="{StaticResource Quiet}" Margin="0,10,0,0" FontSize="12" />
+        <WrapPanel x:Name="Buttons" Margin="0,16,0,0" />
+    </StackPanel>
+</Window>

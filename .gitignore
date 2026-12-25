@@ -1,0 +1,5 @@
+bin/
+obj/
+sandbox/app/
+sandbox/results/
+sandbox/VaultGuardTest.wsb
