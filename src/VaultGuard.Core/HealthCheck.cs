@@ -16,7 +16,7 @@ public static class HealthCheck
     {
         var list = new List<HealthItem>
         {
-            Native.WscGetSecurityProviderHealth(4, out int av) != 0
+            Antivirus() is not { } av
                 ? new("Antivirus", HealthState.Unknown, "Windows didn't report an antivirus status.")
                 : av == 0
                     ? new("Antivirus", HealthState.Good, "An antivirus is on and up to date.")
@@ -42,6 +42,13 @@ public static class HealthCheck
             list.Add(value is null ? new(name, HealthState.Unknown, "Windows didn't show this setting.")
                 : good(value.Value) ? new(name, HealthState.Good, yes) : new(name, HealthState.Improve, no));
         }
+    }
+
+    /// <summary>Windows Server has no Security Center to ask.</summary>
+    static int? Antivirus()
+    {
+        try { return Native.WscGetSecurityProviderHealth(4, out int health) == 0 ? health : null; }
+        catch (DllNotFoundException) { return null; }
     }
 
     static int? Read(string key, string value)

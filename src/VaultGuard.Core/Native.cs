@@ -7,12 +7,10 @@ internal static unsafe class Native
 {
     public const uint GENERIC_READ = 0x80000000;
     public const uint FILE_FLAG_OVERLAPPED = 0x40000000;
-    public const uint FILE_FLAG_OPEN_REQUIRING_OPLOCK = 0x00040000;
     public const int ERROR_IO_PENDING = 997;
 
     public const uint FSCTL_REQUEST_BATCH_OPLOCK = 0x00090008;
     public const uint FSCTL_OPLOCK_BREAK_ACK_NO_2 = 0x00090050;
-    public const uint FSCTL_REQUEST_OPLOCK = 0x00090240;
 
     public const uint PROCESS_VM_READ = 0x0010, PROCESS_QUERY_INFORMATION = 0x0400,
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, PROCESS_SUSPEND_RESUME = 0x0800, PROCESS_TERMINATE = 0x0001;
@@ -23,6 +21,9 @@ internal static unsafe class Native
 
     [DllImport("kernel32", SetLastError = true)]
     public static extern bool DeviceIoControl(SafeFileHandle h, uint code, void* input, int inputLength, void* output, int outputLength, int* returned, NativeOverlapped* overlapped);
+
+    [DllImport("kernel32", SetLastError = true)]
+    public static extern bool GetFileInformationByHandle(SafeFileHandle h, uint* info);
 
     [DllImport("kernel32", SetLastError = true)]
     public static extern IntPtr OpenThread(uint access, bool inherit, int id);
@@ -47,9 +48,6 @@ internal static unsafe class Native
 
     [DllImport("kernel32", SetLastError = true)]
     public static extern bool GetProcessTimes(IntPtr process, out long create, out long exit, out long kernel, out long user);
-
-    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern int GetLongPathNameW(string path, char* buffer, int length);
 
     [DllImport("ntdll")]
     public static extern int NtQuerySystemInformation(int cls, void* buffer, int length, out int needed);

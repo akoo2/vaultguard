@@ -79,6 +79,7 @@ public sealed class StartupMonitor(Settings settings, string dataFolder)
     {
         string path = e.ProgramPath;
         if (!File.Exists(path)) return ["The program it starts can't be found"];
+        if (!path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return []; // shortcuts and scripts carry no signature
         return new ProgramIdentity(0, Path.GetFileName(path), path, 0, Signatures.Check(path), "").WarningSigns();
     }
 

@@ -24,7 +24,7 @@ public static unsafe class OpenerFinder
         return p[0] == 0x4C && p[1] == 0x8B && p[2] == 0xD1 && p[3] == 0xB8 ? *(int*)(p + 4) : fallback;
     }
 
-    public static List<Opener> Find(string file)
+    public static List<Opener> Find(string file, FileId id)
     {
         var found = new Dictionary<int, Opener>();
         WalkProcesses((process, threads, count) =>
@@ -46,7 +46,7 @@ public static unsafe class OpenerFinder
                     int call = (ushort)last[1];
                     if (call != CreateCall && call != OpenCall && call != RenameCall) continue;
                     if (handle == 0) handle = Native.OpenProcess(Native.PROCESS_VM_READ | Native.PROCESS_QUERY_INFORMATION, false, process.Pid);
-                    bool confirmed = call != RenameCall && handle != 0 && AsksFor(handle, thread, file);
+                    bool confirmed = call != RenameCall && handle != 0 && AsksFor(handle, thread, file, id);
                     if (!found.TryGetValue(process.Pid, out var old) || (confirmed && !old.Confirmed))
                         found[process.Pid] = new Opener(process.Pid, confirmed);
                 }
@@ -58,7 +58,7 @@ public static unsafe class OpenerFinder
     }
 
     /// <summary>Looks on the paused thread's stack for the OBJECT_ATTRIBUTES structure that names the file.</summary>
-    static bool AsksFor(IntPtr process, IntPtr thread, string file)
+    static bool AsksFor(IntPtr process, IntPtr thread, string file, FileId id)
     {
         long* basic = stackalloc long[6];
         if (Native.NtQueryInformationThread(thread, 0, basic, 48, null) != 0) return false;
@@ -92,22 +92,24 @@ public static unsafe class OpenerFinder
                 var text = new byte[bytes];
                 fixed (byte* s = text)
                     if (!Native.ReadProcessMemory(process, *(IntPtr*)(us + 8), s, bytes, out _)) continue;
-                if (SameFile(Encoding.Unicode.GetString(text), root != 0, file)) return true;
+                if (SameFile(Encoding.Unicode.GetString(text), root != 0, file, id)) return true;
             }
         }
         return false;
     }
 
-    internal static bool SameFile(string asked, bool relative, string file)
+    static bool SameFile(string asked, bool relative, string file, FileId id)
     {
         if (relative) return Path.GetFileName(asked).Equals(Path.GetFileName(file), StringComparison.OrdinalIgnoreCase);
         foreach (var prefix in (string[])[@"\??\", @"\\?\", @"\DosDevices\"])
             if (asked.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) { asked = asked[prefix.Length..]; break; }
         if (asked.Equals(file, StringComparison.OrdinalIgnoreCase)) return true;
-        if (!asked.Contains('~')) return false;
-        char* buffer = stackalloc char[1024]; // short 8.3 names; reads attributes only
-        int n = Native.GetLongPathNameW(asked, buffer, 1024);
-        return n is > 0 and < 1024 && new string(buffer, 0, n).Equals(file, StringComparison.OrdinalIgnoreCase);
+        // Another name for the same file: a hard link, a short name or a linked folder. Local drives only, because a
+        // network path could take seconds to answer while a program is waiting on us.
+        if (!id.Known || asked.Length < 4 || asked[1] != ':' || !char.IsAsciiLetter(asked[0])) return false;
+        try { if (new DriveInfo(asked[..1]).DriveType == DriveType.Network) return false; }
+        catch (ArgumentException) { return false; }
+        return FileId.Of(@"\\?\" + asked) == id;
     }
 
     public static Dictionary<int, RunningProcess> Processes()

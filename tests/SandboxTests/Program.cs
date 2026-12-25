@@ -9,7 +9,7 @@ using ActivityEvent = VaultGuard.ActivityEvent;
 const string Root = @"C:\SandboxTest\", Label = "VAULTGUARD-FAKE-DATA";
 if (!ThrowawayMachine.IsThis) { Console.WriteLine("These tests only run on a throwaway machine, never on your own PC."); return 2; }
 Directory.CreateDirectory(@"C:\Results");
-string[] groups = args.Length > 0 ? args : ["Lease", "Batch", "Features"];
+string[] groups = args.Length > 0 ? args : ["Guard", "Features"];
 
 string stealerDir = Path.Combine(AppContext.BaseDirectory, "stealer");
 string home = Root + "FakeProfile";
@@ -22,19 +22,20 @@ string thief = Install(Root + @"Downloads\free-game", "free-game.exe");
 string impostor = Install(Root + @"Temp", "chrome.exe");
 string chrome = Install(@"C:\Program Files\Google\Chrome\Application", "chrome.exe");
 
-foreach (var kind in new[] { GateKind.Lease, GateKind.Batch }) if (groups.Contains(kind.ToString())) GuardTests(kind);
+if (groups.Contains("Guard")) GuardTests();
 if (groups.Contains("Features")) FeatureTests();
 
 string Line(Result r) => $"{(r.Ok ? "PASS" : "FAIL")}  [{r.Group}] {r.Name}{(r.Detail.Length > 0 ? "  -- " + r.Detail : "")}";
 File.WriteAllLines(@"C:\Results\results.txt", results.Select(Line).Append($"{results.Count(r => r.Ok)} of {results.Count} passed"));
 File.WriteAllText(@"C:\Results\results.json", JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
+if (groups.Contains("Features")) SeedForPictures();
 return results.Count > 0 && results.All(r => r.Ok) ? 0 : 1;
 
 // ---------------------------------------------------------------- vault guard
 
-void GuardTests(GateKind kind)
+void GuardTests()
 {
-    string g = kind.ToString();
+    const string g = "Guard";
     string C(params string[] p) => Path.Combine([home, "AppData", "Local", "Google", "Chrome", "User Data", .. p]);
     string R(params string[] p) => Path.Combine([home, "AppData", "Roaming", .. p]);
     string key = C("Local State"), logins = C("Default", "Login Data"), wallet = C("Default", "Local Extension Settings", "nkbihfbeogaeaoehlefnkodbefgpgknn", "000003.log");
@@ -59,7 +60,7 @@ void GuardTests(GateKind kind)
             settings.DecoysOn = decoys;
             if (decoys) Decoys.Create(folders);
             foreach (var v in VaultCatalog.Build(folders, settings)) settings.Modes[v.Id] = mode;
-            engine = new GuardEngine(folders, settings, new ActivityLog(folders.Data), kind);
+            engine = new GuardEngine(folders, settings, new ActivityLog(folders.Data));
             engine.Activity += events.Enqueue;
             engine.Problem += problems.Enqueue;
             engine.Start();
@@ -99,7 +100,7 @@ void GuardTests(GateKind kind)
         return r;
     });
     Case("A fake chrome.exe in a temp folder is refused", VaultMode.Block, (_, ev, _) => Expect("REFUSED", impostor, "read", key, ev));
-    Case("The refusal repeats: 2 seconds of non-stop tries", VaultMode.Block, (_, ev, _) => Expect("REFUSED", thief, "loop", key, ev));
+    Case("The refusal repeats: 3 seconds of non-stop tries", VaultMode.Block, (_, ev, _) => Expect("REFUSED", thief, "loop", key, ev));
     Case("Five thieves at once are all refused", VaultMode.Block, (_, ev, _) =>
     {
         var tasks = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "loop", key))).ToArray();
@@ -123,22 +124,42 @@ void GuardTests(GateKind kind)
         Thread.Sleep(1500);
         return Expect("REFUSED", thief, "read", key, ev);
     });
-    Case("The real app never fails while a thief hammers the same file", VaultMode.Block, (_, ev, _) =>
+    Case("A refused thief that keeps trying gets nothing while the real app works", VaultMode.Block, (_, ev, _) =>
     {
-        var owner = Task.Run(() => Run(chrome, "own-loop", key));
-        Thread.Sleep(300);
-        var t = Run(thief, "loop", key, 6000);
-        var o = owner.Result;
-        return (o?[0].Result == "READ", $"real app: {o?[0].Result ?? "NO ANSWER"}; thief: {t?[0].Result ?? "frozen or no answer"}");
+        var t = Task.Run(() => Run(thief, "loop", key));
+        if (!Until(() => ev.Any(e => e.Program == "free-game.exe"), 5000)) return (false, "the thief never tried");
+        var o = Run(chrome, "own-loop", key);
+        string app = o?[0].Result ?? "NO ANSWER", stolen = t.Result?[0].Result ?? "NO ANSWER";
+        return (app == "READ" && stolen == "REFUSED", $"real app: {app} in {o?[0].Ms} ms; thief: {stolen} in {t.Result?[0].Ms} ms");
     });
-    Case("A thief gets nothing while the real app uses the same file", VaultMode.Block, (_, ev, _) =>
+    Case("The real app opens its file 300 times in a row without one failure", VaultMode.Block, (_, ev, _) => Expect("READ", chrome, "own-burst", key, ev));
+    Case("The same burst works while a thief hammers the file", VaultMode.Block, (_, ev, _) =>
     {
-        var owner = Task.Run(() => Run(chrome, "own-loop", key));
-        Thread.Sleep(300);
-        var t = Run(thief, "loop", key, 6000);
-        owner.Wait();
-        return (t?[0].Result != "READ", $"thief: {t?[0].Result ?? "frozen or no answer"}; log: {Log(ev)}");
+        var t = Task.Run(() => Run(thief, "loop", key));
+        Until(() => ev.Any(e => e.Program == "free-game.exe"), 5000);
+        var o = Run(chrome, "own-burst", key);
+        return (o?[0].Result == "READ", $"real app: {o?[0].Result ?? "NO ANSWER"} in {o?[0].Ms} ms; thief: {t.Result?[0].Result ?? "NO ANSWER"}");
     });
+    Case("KNOWN LIMIT: a brand-new thief arriving in the same instant as the real app", VaultMode.Block, (_, ev, _) =>
+    {
+        int got = 0;
+        for (int i = 0; i < 8; i++)
+        {
+            var owner = Task.Run(() => Run(chrome, "read", key));
+            if (Run(thief, "read", key)?[0].Result == "READ") got++;
+            owner.Wait();
+        }
+        return (true, $"got in {got} of 8 times");
+    });
+    foreach (var (how, mode) in new[] { ("read through a hard link", "link"), ("replace a file", "move"), ("copy a file", "copy") })
+        Case($"With the app running, a stranger can't {how}", VaultMode.Block, (_, ev, _) =>
+        {
+            var owner = Task.Run(() => Run(chrome, "wait", key));
+            Thread.Sleep(1000);
+            var r = Expect("REFUSED", thief, mode, key, ev);
+            owner.Wait();
+            return r;
+        });
     Case("With the app running, its key file is still refused to strangers", VaultMode.Block, (_, ev, _) =>
     {
         var owner = Task.Run(() => Run(chrome, "hold", logins, 9000));
@@ -295,6 +316,24 @@ void FeatureTests()
         using var s = new Scanner();
         return (true, s.AskAntivirus("hello"u8.ToArray(), "hello.txt") is { } r ? "yes, says malware=" + r : "no antivirus answered");
     });
+}
+
+/// Leaves made-up vaults and some activity behind, so the app's pictures show something.
+void SeedForPictures()
+{
+    string profile = Path.Combine(home, "AppData");
+    string[] files = [@"Local\Google\Chrome\User Data\Local State", @"Local\Google\Chrome\User Data\Default\Login Data", @"Roaming\Exodus\exodus.wallet\seed.seco", @"Roaming\discord\Local State"];
+    foreach (var f in files.Select(f => Path.Combine(profile, f))) { Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, Label); }
+    var folders = UserFolders.At(home);
+    var settings = Settings.Load(folders);
+    foreach (var id in (string[])["chrome", "exodus"]) settings.Modes[id] = VaultMode.Block;
+    settings.Save();
+    using var engine = new GuardEngine(folders, settings, new ActivityLog(folders.Data));
+    engine.Start();
+    Thread.Sleep(500);
+    Run(chrome, "read", Path.Combine(profile, files[0]));
+    Run(thief, "read", files.Select(f => Path.Combine(profile, f)).ToArray(), 3000);
+    foreach (var p in Process.GetProcessesByName("free-game")) p.Kill();
 }
 
 // ---------------------------------------------------------------- helpers

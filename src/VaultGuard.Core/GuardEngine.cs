@@ -13,22 +13,26 @@ public sealed class GuardEngine : IDisposable
     readonly UserFolders _folders;
     readonly Settings _settings;
     readonly ActivityLog _log;
-    readonly GateKind _kind;
     readonly ConcurrentDictionary<string, FileGate> _gates = new(StringComparer.OrdinalIgnoreCase);
     readonly BlockingCollection<FileGate> _queue = [];
     readonly CancellationTokenSource _stop = new();
     readonly List<Thread> _threads = [];
     readonly Dictionary<(int, long), Dictionary<string, DateTime>> _touched = [];
     readonly Dictionary<string, DateTime> _lastLogged = [];
+    readonly Dictionary<(int Pid, long Created), (int Count, DateTime Last)> _refusals = [];
+    readonly BlockingCollection<Handover> _handovers = [];
+
+    /// <summary>A gate to lock again as soon as the real app is done, and strangers paused until then.</summary>
+    sealed record Handover(FileGate? Gate, List<ProgramIdentity> Paused, DateTime Started, TimeSpan Limit);
     volatile List<Vault> _vaults = [];
 
     public event Action<ActivityEvent>? Activity;
     /// <summary>Raised when the engine itself has a problem, so protection never fails silently.</summary>
     public event Action<string>? Problem;
 
-    public GuardEngine(UserFolders folders, Settings settings, ActivityLog log, GateKind kind = GateKind.Lease)
+    public GuardEngine(UserFolders folders, Settings settings, ActivityLog log)
     {
-        _folders = folders; _settings = settings; _log = log; _kind = kind;
+        _folders = folders; _settings = settings; _log = log;
     }
 
     public IReadOnlyList<Vault> Vaults => _vaults;
@@ -43,6 +47,7 @@ public sealed class GuardEngine : IDisposable
         Refresh();
         for (int i = 0; i < 4; i++) Run($"Decide {i}", DecideLoop, ThreadPriority.AboveNormal);
         Run("Maintain", MaintainLoop, ThreadPriority.Normal);
+        Run("Lock again", HandoverLoop, ThreadPriority.AboveNormal);
     }
 
     void Run(string name, Action body, ThreadPriority priority)
@@ -66,7 +71,7 @@ public sealed class GuardEngine : IDisposable
         foreach (var (file, vault) in wanted)
             if (!_gates.ContainsKey(file))
             {
-                var gate = new FileGate(file, vault, _kind, Enqueue);
+                var gate = new FileGate(file, vault, Enqueue);
                 if (_gates.TryAdd(file, gate)) gate.TryArm(); else gate.Dispose();
             }
         _vaults = vaults;
@@ -127,40 +132,53 @@ public sealed class GuardEngine : IDisposable
         var mode = _settings.ModeOf(vault.Id);
 
         List<Opener> openers = [];
-        for (int i = 0; i < 4 && !openers.Any(o => o.Confirmed); i++)
+        for (int i = 0; i < 4; i++)
         {
             if (i > 0) Thread.Sleep(10);
-            openers = OpenerFinder.Find(gate.FilePath);
+            openers = OpenerFinder.Find(gate.FilePath, gate.Id);
+            if (openers.Any(o => o.Confirmed) || (i > 0 && openers.Count > 0)) break;
         }
         var processes = OpenerFinder.Processes();
-        if (openers.Any(o => o.Pid == Environment.ProcessId)) { gate.Release(TimeSpan.FromMilliseconds(200)); return; }
+        if (openers.Any(o => o.Pid == Environment.ProcessId && o.Confirmed)) { gate.Release(TimeSpan.FromMilliseconds(200)); return; }
 
-        var people = openers.Select(o => (o.Confirmed, Who: ProgramIdentity.Of(o.Pid, processes))).ToList();
         var owners = new List<(ProgramIdentity Who, string? Note)>();
-        var trusted = new List<ProgramIdentity>();
-        var strangers = new List<ProgramIdentity>();
-        foreach (var (confirmed, who) in people)
+        List<ProgramIdentity> trusted = [], strangers = [], likely = [];
+        foreach (var o in openers.Where(o => o.Pid != Environment.ProcessId))
         {
-            if (who.Owns(vault, out var note)) owners.Add((who, note));       // even when only likely: never harm the real app
-            else if (IsTrusted(who, vault)) { if (confirmed) trusted.Add(who); }
-            else if (confirmed) strangers.Add(who);
+            var who = ProgramIdentity.Of(o.Pid, processes);
+            if (who.Owns(vault, out var note)) owners.Add((who, note)); // even when only likely: never harm the real app
+            else if (IsTrusted(who, vault)) trusted.Add(who);
+            else (o.Confirmed ? strangers : likely).Add(who);
         }
 
         bool letIn = owners.Count > 0 || trusted.Count > 0;
-        bool unknownOnly = !letIn && strangers.Count == 0;
-        bool refuse = mode == VaultMode.Block && !letIn && (!unknownOnly || vault.IsDecoy || !OwnerRunning(vault, processes));
+        // Refusing is safe without knowing exactly who is asking, as long as the real app isn't among those waiting.
+        bool refuse = mode == VaultMode.Block && !letIn &&
+            (strangers.Count > 0 || likely.Count > 0 || vault.IsDecoy || !OwnerRunning(vault, processes));
 
         // Strangers waiting next to the real app would slip in with it, so pause them first.
         var frozen = new HashSet<int>();
         var patterns = strangers.ToDictionary(s => s.Pid, s => NotePattern(s, vault));
         foreach (var s in strangers)
         {
-            bool theft = patterns[s.Pid] is not null && _settings.FreezeOnTheftPattern && (!s.InWindows || s.RunsScripts);
+            bool theft = patterns[s.Pid] is not null && _settings.FreezeOnTheftPattern && MayPause(s);
             if (mode == VaultMode.Block && (letIn || theft) && Programs.Freeze(s.Pid, s.Created)) frozen.Add(s.Pid);
         }
 
-        if (refuse) gate.Refuse();
-        else gate.Release(TimeSpan.FromMilliseconds(owners.Count > 0 ? 400 : 100));
+        if (refuse)
+        {
+            // A program that keeps trying is slowed down, so it can't crowd out the real app.
+            var paused = strangers.Where(s => !frozen.Contains(s.Pid) && CountRefusal(s) >= 3 && MayPause(s) && Programs.Freeze(s.Pid, s.Created)).ToList();
+            gate.Refuse();
+            if (paused.Count > 0) HandOver(new(null, paused, DateTime.UtcNow, TimeSpan.FromMilliseconds(250)));
+        }
+        else if (mode == VaultMode.Block && letIn)
+        {
+            var paused = RecentlyRefused().Where(s => !frozen.Contains(s.Pid) && Programs.Freeze(s.Pid, s.Created)).ToList();
+            gate.Release(TimeSpan.FromSeconds(5)); // the handover locks it again much sooner
+            HandOver(new(gate, paused, DateTime.UtcNow, TimeSpan.FromSeconds(1)));
+        }
+        else gate.Release(TimeSpan.FromMilliseconds(100));
         double ms = clock.Elapsed.TotalMilliseconds;
 
         foreach (var (who, note) in owners) Report(gate, who, Outcome.AllowedOwner, note is null ? Severity.Info : Severity.Warning, note is null ? [] : [note], ms);
@@ -172,9 +190,77 @@ public sealed class GuardEngine : IDisposable
             var outcome = frozen.Contains(who.Pid) ? Outcome.Frozen : refuse ? Outcome.Refused : Outcome.WatchedOnly;
             Report(gate, who, outcome, patterns[who.Pid] is null ? Severity.Warning : Severity.Critical, reasons, ms);
         }
-        if (unknownOnly)
-            Report(gate, null, refuse ? Outcome.Refused : mode == VaultMode.Watch ? Outcome.WatchedOnly : Outcome.AllowedUnknown, Severity.Info,
-                ["Couldn't identify the program. It may be Windows, an antivirus or a backup tool"], ms);
+        if (letIn || strangers.Count > 0) return;
+        var unsure = refuse ? Outcome.Refused : mode == VaultMode.Watch ? Outcome.WatchedOnly : Outcome.AllowedUnknown;
+        foreach (var who in likely)
+            Report(gate, who with { Pid = 0 }, unsure, refuse ? Severity.Warning : Severity.Info, ["Probably this program, but VaultGuard couldn't confirm it"], ms);
+        if (likely.Count == 0)
+            Report(gate, null, unsure, Severity.Info, ["Couldn't identify the program. It may be Windows, an antivirus or a backup tool"], ms);
+    }
+
+    /// <summary>Pausing a part of Windows, such as File Explorer, could lock up the desktop.</summary>
+    static bool MayPause(ProgramIdentity who) => !who.InWindows || who.RunsScripts;
+
+    int CountRefusal(ProgramIdentity who)
+    {
+        lock (_refusals)
+        {
+            var now = DateTime.UtcNow;
+            foreach (var old in _refusals.Where(r => now - r.Value.Last > TimeSpan.FromSeconds(10)).Select(r => r.Key).ToList()) _refusals.Remove(old);
+            int count = _refusals.TryGetValue((who.Pid, who.Created), out var r) ? r.Count + 1 : 1;
+            _refusals[(who.Pid, who.Created)] = (count, now);
+            return count;
+        }
+    }
+
+    List<ProgramIdentity> RecentlyRefused()
+    {
+        List<(int Pid, long Created)> keys;
+        lock (_refusals) keys = [.. _refusals.Where(r => DateTime.UtcNow - r.Value.Last < TimeSpan.FromSeconds(10)).Select(r => r.Key)];
+        return [.. keys.Select(k => new ProgramIdentity(k.Pid, "", Programs.PathOf(k.Pid), k.Created, new(SignatureState.None, ""), "") is var p
+            ? p with { Name = Path.GetFileName(p.FilePath) } : p).Where(MayPause)];
+    }
+
+    void HandOver(Handover h)
+    {
+        try { _handovers.Add(h); } catch (InvalidOperationException) { Finish(h); }
+    }
+
+    static void Finish(Handover h)
+    {
+        foreach (var p in h.Paused) Programs.Unfreeze(p.Pid, p.Created);
+        if (h.Gate != null) h.Gate.NextTry = DateTime.UtcNow;
+    }
+
+    /// <summary>Locks files again within milliseconds of the real app opening and closing them.</summary>
+    void HandoverLoop()
+    {
+        var open = new List<Handover>();
+        while (!_stop.IsCancellationRequested)
+        {
+            try
+            {
+                if (open.Count == 0 && _handovers.TryTake(out var first, 200)) open.Add(first);
+                while (_handovers.TryTake(out var more)) open.Add(more);
+                foreach (var h in open.ToList())
+                {
+                    var age = DateTime.UtcNow - h.Started;
+                    bool done = age > h.Limit;
+                    if (!done && h.Gate is { } g)
+                    {
+                        // Locking before the app's own open has gone through would get in its way.
+                        bool appIsIn = open.Count > 3 ? age > TimeSpan.FromMilliseconds(50) : !OpenerFinder.Find(g.FilePath, g.Id).Any(o => o.Confirmed);
+                        done = g.State != GateState.Idle || (appIsIn && g.TryArm());
+                    }
+                    if (!done) continue;
+                    open.Remove(h);
+                    Finish(h);
+                }
+                if (open.Count > 0) Thread.Sleep(1);
+            }
+            catch (Exception e) { Problem?.Invoke("Locking again: " + e.Message); }
+        }
+        foreach (var h in open.Concat(_handovers)) Finish(h);
     }
 
     static bool OwnerRunning(Vault vault, Dictionary<int, RunningProcess> processes) =>
@@ -222,14 +308,15 @@ public sealed class GuardEngine : IDisposable
 
     void Report(FileGate gate, ProgramIdentity? who, Outcome outcome, Severity severity, IEnumerable<string> reasons, double ms)
     {
-        // Routine reads are logged at most once a minute per program and vault.
-        if (severity == Severity.Info)
-            lock (_lastLogged)
-            {
-                string key = $"{gate.Vault.Id}|{who?.FilePath}|{outcome}";
-                if (_lastLogged.TryGetValue(key, out var last) && DateTime.UtcNow - last < TimeSpan.FromMinutes(1)) return;
-                _lastLogged[key] = DateTime.UtcNow;
-            }
+        // Routine reads are logged once a minute, repeated tries by the same program once every ten seconds.
+        lock (_lastLogged)
+        {
+            var now = DateTime.UtcNow;
+            string key = severity == Severity.Info ? $"{gate.Vault.Id}|{who?.FilePath}|{outcome}" : $"{gate.FilePath}|{who?.FilePath}|{who?.Pid}|{who?.Created}|{outcome}|{severity}";
+            if (_lastLogged.TryGetValue(key, out var last) && now - last < (severity == Severity.Info ? TimeSpan.FromMinutes(1) : TimeSpan.FromSeconds(10))) return;
+            if (_lastLogged.Count > 2000) _lastLogged.Clear();
+            _lastLogged[key] = now;
+        }
         var e = new ActivityEvent
         {
             VaultId = gate.Vault.Id, VaultName = gate.Vault.Name, File = gate.FilePath, Pid = who?.Pid ?? 0, Created = who?.Created ?? 0,
@@ -244,6 +331,7 @@ public sealed class GuardEngine : IDisposable
     {
         _stop.Cancel();
         _queue.CompleteAdding();
+        _handovers.CompleteAdding();
         foreach (var t in _threads) t.Join(2000);
         foreach (var g in _gates.Values) g.Dispose(); // lets any waiting program continue
         _gates.Clear();

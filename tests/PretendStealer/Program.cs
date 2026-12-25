@@ -54,16 +54,19 @@ static string Try(string mode, string file)
         case "copy": File.Copy(file, scratch); return Read(scratch);
         case "stat": return new FileInfo(file).Length > 0 ? "SEEN" : "EMPTY";
         case "link": return CreateHardLinkW(scratch, file, 0) ? Read(scratch) : "REFUSED";
-        case "loop": // keeps trying for two seconds; reports READ if even one try works
+        case "loop": // keeps trying for three seconds; reports READ if even one try works
         {
             var clock = Stopwatch.StartNew();
-            while (clock.ElapsedMilliseconds < 2000) { try { return Read(file); } catch (IOException) { } }
+            while (clock.ElapsedMilliseconds < 3000) { try { return Read(file); } catch (IOException) { } }
             return "REFUSED";
         }
         case "move": File.WriteAllText(scratch, Label + " replaced"); File.Move(scratch, file, true); return "REPLACED";
         case "replace": File.WriteAllText(scratch, Label + " replaced"); File.Replace(scratch, file, null); return "REPLACED";
         case "own-loop": // the real app opening its own file again and again; every try must work
             for (int i = 0; i < 16; i++) { Read(file); Thread.Sleep(120); }
+            return "READ";
+        case "own-burst": // the real app opening its file as fast as it can; every try must work
+            for (int i = 0; i < 300; i++) Read(file);
             return "READ";
         case "hold": // the real app keeping a database open
         {
