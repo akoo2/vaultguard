@@ -48,11 +48,12 @@ void QueueTests()
             _ => { if (Volatile.Read(ref refuse)) gate.Refuse(() => false); else arrived.Set(); });
         bool Queued(Opener o) => o.Confirmed && Programs.PathOf(o.Pid) != chrome;
         gate.TryArm();
-        var thieves = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "loop", file))).ToArray();
-        arrived.Wait(5000);
-        Until(() => OpenerFinder.Find(file, gate.Id).Count(Queued) == 5, 2000);
-        var app = Task.Run(() => Run(chrome, "read", file));
-        bool appWaits = Until(() => OpenerFinder.Find(file, gate.Id).Any(o => o.Confirmed && !Queued(o)), 2000);
+        var thieves = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "loop", file, 40000))).ToArray();
+        // Everyone has to be in the queue before it counts, and a program's first start can be slow.
+        arrived.Wait(15000);
+        Until(() => OpenerFinder.Find(file, gate.Id).Count(Queued) == 5, 15000);
+        var app = Task.Run(() => Run(chrome, "read", file, 40000));
+        bool appWaits = Until(() => OpenerFinder.Find(file, gate.Id).Any(o => o.Confirmed && !Queued(o)), 15000);
 
         var processes = OpenerFinder.Processes();
         var strangers = OpenerFinder.Find(file, gate.Id).Where(Queued).ToList();
@@ -76,7 +77,7 @@ void QueueTests()
         gate.Dispose();
         Add(new("Guard", $"Five thieves queued beside the real app are turned away, and it isn't (round {round})",
             appWaits && strangers.Count == 5 && left.Count == 0 && again && real == "READ" && thieves.All(t => t.Result[0].Result == "REFUSED"),
-            $"queued {strangers.Count}, left {left.Count} after {looks} looks and {ms:0.0} ms; real app: {real}; thieves: {got}; locked again: {again}"));
+            $"queued {strangers.Count}, app waiting: {appWaits}, left {left.Count} after {looks} looks and {ms:0.0} ms; real app: {real}; thieves: {got}; locked again: {again}"));
     }
 }
 
@@ -458,11 +459,15 @@ void WriteTests(Action<string, Func<(bool, string)>> check)
         return (rows.Select(r => r.File).Distinct().Count() == 20 && known.All(r => r.Program == "free-game.exe"),
             $"named {known.Count} of {rows.Count}; others: {string.Join(", ", known.Select(r => r.Program).Where(p => p != "free-game.exe").Distinct())}");
     }));
-    check("Three thousand files at once are all listed, or the page says some are missing", () => Watch((w, rows, _) =>
+    check("Three thousand files at once are all listed and saved, or the page says some are missing", () => Watch((w, rows, log) =>
     {
+        var clock = Stopwatch.StartNew();
         for (int i = 0; i < 3000; i++) File.WriteAllText(Path.Combine(docs, $"f{i}.txt"), Label);
         Until(() => rows.Count >= 3000, 20000);
-        return (rows.Count == 3000 || w.Missed > 0, $"{rows.Count} listed, missed reports: {w.Missed}");
+        double seconds = clock.Elapsed.TotalSeconds;
+        w.Dispose();
+        int saved = log.Recent(5000).Count;
+        return ((rows.Count == 3000 || w.Missed > 0) && saved == rows.Count, $"{rows.Count} listed in {seconds:0.0} s, {saved} saved, missed reports: {w.Missed}");
     }));
     check("A change to a vault file names the real app", () =>
     {

@@ -54,19 +54,10 @@ public partial class App : Application
 
     void MakeTray()
     {
-        var bitmap = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bitmap))
-        {
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using var brush = new SolidBrush(Color.FromArgb(31, 43, 224));
-            g.FillPolygon(brush, [new(16, 1), new(29, 6), new(28, 18), new(16, 31), new(4, 18), new(3, 6)]);
-            using var pen = new Pen(Color.White, 3.5f);
-            g.DrawLines(pen, [new PointF(10, 15), new(15, 20), new(23, 10)]);
-        }
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Open VaultGuard", null, (_, _) => Open());
         menu.Items.Add("Exit and stop protecting", null, (_, _) => Quit());
-        _tray = new Forms.NotifyIcon { Icon = Icon.FromHandle(bitmap.GetHicon()), Text = "VaultGuard", Visible = true, ContextMenuStrip = menu };
+        _tray = new Forms.NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!), Text = "VaultGuard", Visible = true, ContextMenuStrip = menu };
         _tray.DoubleClick += (_, _) => Open();
     }
 

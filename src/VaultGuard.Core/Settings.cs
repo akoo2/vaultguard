@@ -86,14 +86,17 @@ public class JsonLog<T>(string folder, string fileName) where T : class
     readonly Lock _lock = new();
     string FilePath => Path.Combine(folder, fileName);
 
-    public void Add(T e)
+    public void Add(T e) => Add([e]);
+
+    /// <summary>Saves many at once, because opening the file for each one is slow.</summary>
+    public void Add(IEnumerable<T> entries)
     {
         lock (_lock)
         {
             Directory.CreateDirectory(folder);
             var info = new FileInfo(FilePath);
             if (info.Exists && info.Length > 5_000_000) File.Move(FilePath, FilePath + ".old", true);
-            File.AppendAllText(FilePath, JsonSerializer.Serialize(e, Json) + Environment.NewLine);
+            File.AppendAllLines(FilePath, entries.Select(e => JsonSerializer.Serialize(e, Json)));
         }
     }
 

@@ -502,8 +502,9 @@ public partial class MainWindow : Window
         Directory.CreateDirectory(folder);
         int n = 0;
         bool dark = false;
-        void Save(FrameworkElement what, string name)
+        void Save(Window window, string name)
         {
+            var what = (FrameworkElement)window.Content;
             var image = new RenderTargetBitmap((int)what.ActualWidth, (int)what.ActualHeight, 96, 96, PixelFormats.Pbgra32);
             var back = new DrawingVisual(); // the window's own background isn't part of the picture
             using (var draw = back.RenderOpen()) draw.DrawRectangle(new SolidColorBrush(dark ? Color.FromRgb(10, 12, 22) : Colors.White), null, new Rect(0, 0, what.ActualWidth, what.ActualHeight));
@@ -540,6 +541,8 @@ public partial class MainWindow : Window
             bitmap.Save(Path.Combine(folder, $"{n++:00} {name}.png"));
         }
         await Task.Delay(4000); // time to see some live writes
+        (Left, Top) = (0, 0);
+        await Task.Delay(300);
         SaveScreen("Whole screen");
         await Pages("");
         AlertWindow.Raise(new("sample", true, "free-game.exe acts like a password stealer", "VaultGuard froze it. Decide what happens next.",

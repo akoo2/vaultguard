@@ -145,7 +145,7 @@
                         <DockPanel>
                             <WrapPanel DockPanel.Dock="Bottom" Margin="0,14,0,0"><Button Content="Add a file" Click="OnAddFile" Margin="0,0,8,0" /><Button Content="Add a folder" Click="OnAddFolder" Margin="0,0,20,0" />
                                 <CheckBox x:Name="ShowAll" Content="Show apps I don't have" Click="OnShowAll" VerticalAlignment="Center" FontWeight="SemiBold" /></WrapPanel>
-                            <ItemsControl x:Name="VaultList" Style="{StaticResource PlainList}"><ItemsControl.ItemTemplate><DataTemplate>
+                            <ItemsControl x:Name="VaultList" Style="{StaticResource PlainList}" Margin="0,0,-20,0"><ItemsControl.ItemTemplate><DataTemplate>
                                 <Border Style="{StaticResource CardBox}" Padding="22,18" Margin="0,0,0,10"><DockPanel>
                                     <Grid Width="50" Height="50" Margin="0,0,18,0">
                                         <Ellipse StrokeThickness="2.5"><Ellipse.Style><Style TargetType="Ellipse"><Setter Property="Stroke" Value="{DynamicResource Link}" /><Style.Triggers>
@@ -188,7 +188,7 @@
                         <DockPanel>
                             <TextBlock DockPanel.Dock="Top" Style="{StaticResource Quiet}" Margin="0,0,0,16" Text="Programs that start with Windows. Malware often hides here. Switching one off can be undone. Scheduled tasks and services aren't listed." />
                             <Border Style="{StaticResource CardBox}" Padding="24,8,8,8" VerticalAlignment="Top"><ItemsControl x:Name="StartupList" Style="{StaticResource PlainList}"><ItemsControl.ItemTemplate><DataTemplate>
-                                <Border Style="{StaticResource Line}"><DockPanel>
+                                <Border Style="{StaticResource ListLine}"><DockPanel>
                                     <Button DockPanel.Dock="Right" Content="{Binding Action}" Click="OnStartup" VerticalAlignment="Center" Margin="16,0,0,0" />
                                     <StackPanel><TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Quiet}" Text="{Binding Notes}" Margin="0,2,0,0" />
                                         <TextBlock Style="{StaticResource Time}" Text="{Binding Command}" ToolTip="{Binding Command}" TextTrimming="CharacterEllipsis" /></StackPanel>
@@ -204,7 +204,7 @@
                                     <TextBlock x:Name="ScanStatus" Style="{StaticResource Quiet}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" /></WrapPanel>
                             </StackPanel>
                             <Border x:Name="ScanCard" Style="{StaticResource CardBox}" Padding="24,8,8,8" VerticalAlignment="Top" Visibility="Collapsed"><ItemsControl x:Name="ScanList" Style="{StaticResource PlainList}"><ItemsControl.ItemTemplate><DataTemplate>
-                                <Border Style="{StaticResource Line}"><DockPanel>
+                                <Border Style="{StaticResource ListLine}"><DockPanel>
                                     <Button DockPanel.Dock="Right" Content="{Binding Action}" Click="OnScanAction" VerticalAlignment="Center" Margin="16,0,0,0" />
                                     <StackPanel>
                                         <DockPanel LastChildFill="False"><TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="420" />
@@ -219,7 +219,7 @@
                         <DockPanel>
                             <TextBlock DockPanel.Dock="Top" Style="{StaticResource Quiet}" Margin="0,0,0,16" Text="VaultGuard only reads these settings. You change them in Windows Security." />
                             <Border Style="{StaticResource CardBox}" Padding="24,8,8,8" VerticalAlignment="Top"><ItemsControl x:Name="HealthList" Style="{StaticResource PlainList}"><ItemsControl.ItemTemplate><DataTemplate>
-                                <Border Style="{StaticResource Line}"><DockPanel>
+                                <Border Style="{StaticResource ListLine}"><DockPanel>
                                     <ContentControl DockPanel.Dock="Right" Content="{Binding StateText}" Margin="16,0,0,0" VerticalAlignment="Center"><ContentControl.Style><Style TargetType="ContentControl" BasedOn="{StaticResource Chip}"><Style.Triggers>
                                         <DataTrigger Binding="{Binding State}" Value="Good"><Setter Property="Background" Value="{DynamicResource Tint}" /><Setter Property="Foreground" Value="{DynamicResource Link}" /><Setter Property="BorderBrush" Value="{DynamicResource Tint}" /></DataTrigger>
                                         <DataTrigger Binding="{Binding State}" Value="Improve"><Setter Property="Background" Value="{DynamicResource Warm}" /><Setter Property="Foreground" Value="{DynamicResource WarmText}" /><Setter Property="BorderBrush" Value="{DynamicResource Warm}" /></DataTrigger></Style.Triggers></Style></ContentControl.Style></ContentControl>
@@ -239,7 +239,7 @@
                         <TextBlock MaxWidth="520" HorizontalAlignment="Left" FontSize="15" TextWrapping="Wrap" Margin="0,4,0,0" Text="Work from top to bottom. Use a different device you trust, because this one may still be watched." /></StackPanel>
                 </DockPanel></Border>
                 <ItemsControl x:Name="HelpList" Focusable="False" MaxWidth="820" HorizontalAlignment="Left" Margin="0,12,0,0"><ItemsControl.ItemTemplate><DataTemplate>
-                    <Border Style="{StaticResource Line}"><CheckBox IsChecked="{Binding Done}" Click="OnHelpStep" VerticalContentAlignment="Top" AutomationProperties.Name="{Binding Title}">
+                    <Border Style="{StaticResource ListLine}"><CheckBox IsChecked="{Binding Done}" Click="OnHelpStep" VerticalContentAlignment="Top" AutomationProperties.Name="{Binding Title}">
                         <StackPanel Margin="10,0,0,0"><TextBlock Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock Style="{StaticResource Quiet}" Text="{Binding Detail}" Margin="0,2,0,0" /></StackPanel></CheckBox></Border>
                 </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>

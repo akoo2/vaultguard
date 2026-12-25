@@ -107,8 +107,10 @@ public sealed class WriteWatch : IDisposable
     readonly Lock _watchLock = new();
     readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
     readonly BlockingCollection<(bool Created, string Path, string? OldPath, DateTime Time)> _changes = new(100_000);
+    readonly HashSet<string> _waiting = new(StringComparer.OrdinalIgnoreCase); // files in _changes
     readonly BlockingCollection<Seen> _queue = new(100_000);
     readonly Dictionary<string, FileWrite> _live = new(StringComparer.OrdinalIgnoreCase);
+    readonly List<FileWrite> _finished = []; // not saved yet
     readonly CancellationTokenSource _stop = new();
     Thread? _thread, _looker;
     volatile string[] _roots = [];
@@ -184,7 +186,15 @@ public sealed class WriteWatch : IDisposable
     void OnChange(bool created, string path, string? oldPath, bool vaultOnly)
     {
         if (ProgramIdentity.Under(path, _folders.Data) || (vaultOnly && _engine?.VaultOf(path) is null)) return;
-        if (!_changes.TryAdd((created, path, oldPath, DateTime.Now))) Interlocked.Increment(ref _missed);
+        lock (_waiting)
+        {
+            // Windows reports each write several times. One look covers them all, except across a change of name.
+            if (oldPath != null) { _waiting.Remove(oldPath); _waiting.Remove(path); }
+            else if (!_waiting.Add(path)) return;
+            if (_changes.TryAdd((created, path, oldPath, DateTime.Now))) return;
+            _waiting.Remove(path);
+        }
+        Interlocked.Increment(ref _missed);
     }
 
     // Every microsecond counts here, because the writer may be about to close the file. Everything slow waits for the worker.
@@ -194,6 +204,7 @@ public sealed class WriteWatch : IDisposable
         {
             foreach (var c in _changes.GetConsumingEnumerable(_stop.Token))
             {
+                lock (_waiting) _waiting.Remove(c.Path);
                 var (pids, size) = OpenFiles.Of(c.Path);
                 var seen = new Seen(c.Created, c.Path, c.OldPath, c.Time, [.. pids.Where(p => p > 4).Select(p => (p, Programs.PathOf(p)))], size);
                 if (!_queue.TryAdd(seen)) Interlocked.Increment(ref _missed);
@@ -292,6 +303,9 @@ public sealed class WriteWatch : IDisposable
             }
             if (closing || (row.State == WriteState.Done && now - row.Last > SameWrite)) { _live.Remove(row.File); Finish(row); }
         }
+        if (_finished.Count == 0) return;
+        _log.Add(_finished);
+        _finished.Clear();
     }
 
     void Finish(FileWrite row)
@@ -299,7 +313,7 @@ public sealed class WriteWatch : IDisposable
         row.State = WriteState.Done;
         row.Gone = !File.Exists(row.File);
         row.Notify();
-        _log.Add(row);
+        _finished.Add(row);
     }
 
     public void Dispose()
