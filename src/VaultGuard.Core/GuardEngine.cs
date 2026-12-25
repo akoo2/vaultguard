@@ -211,7 +211,7 @@ public sealed class GuardEngine : IDisposable
             {
                 // Then refuse the strangers in the queue one by one. The app's own request stays untouched.
                 var stuck = new List<Opener>();
-                for (long end = Environment.TickCount64 + 100; ; Thread.Yield())
+                for (long end = Environment.TickCount64 + 250; ; Thread.Yield())
                 {
                     gate.Step = "looking for strangers";
                     stuck = [.. OpenerFinder.Find(gate.FilePath, gate.Id).Where(o => o.Confirmed && o.Pid != Environment.ProcessId
@@ -229,9 +229,8 @@ public sealed class GuardEngine : IDisposable
                         }
                         var who = strangers.First(x => x.Pid == o.Pid);
                         gate.Step = "cancelling a stranger";
-                        // If it asks again before the pause below, the next look finds it.
-                        Programs.WhileRunning(who.Pid, who.Created, () => OpenerFinder.Cancel(o));
                         if (!paused.Any(x => x.Pid == o.Pid) && MayPause(who) && Programs.Freeze(who.Pid, who.Created)) paused.Add(who);
+                        OpenerFinder.Cancel(o, who.Created); // if it manages to ask again, the next look finds it
                     }
                 }
                 foreach (var who in stuck.Select(o => strangers.First(x => x.Pid == o.Pid)))
