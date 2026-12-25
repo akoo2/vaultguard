@@ -88,14 +88,14 @@ public static class Text
 }
 
 /// <summary>
-/// Shows which program writes which file. Windows reports that a file changed but not by whom, so at that moment we
+/// Shows which program writes which file. Windows reports that a file changed but not by whom, so a moment later we
 /// look who has it open. A program that has already closed the file stays unknown; we never guess.
 /// </summary>
 public sealed class WriteWatch : IDisposable
 {
     sealed record Seen(bool Created, string Path, string? OldPath, DateTime Time, List<(int Pid, string Path)> Programs, long Size);
 
-    static readonly TimeSpan SameWrite = TimeSpan.FromSeconds(10), StillWriting = TimeSpan.FromSeconds(3);
+    static readonly TimeSpan SameWrite = TimeSpan.FromSeconds(10), StillWriting = TimeSpan.FromSeconds(3), Settle = TimeSpan.FromMilliseconds(250);
     // These open files right after somebody else changes them, only to read.
     static readonly HashSet<string> Readers = new(StringComparer.OrdinalIgnoreCase)
         { "SearchIndexer.exe", "SearchProtocolHost.exe", "SearchFilterHost.exe", "MsMpEng.exe", "MpDefenderCoreService.exe", "NisSrv.exe" };
@@ -197,20 +197,74 @@ public sealed class WriteWatch : IDisposable
         Interlocked.Increment(ref _missed);
     }
 
-    // Every microsecond counts here, because the writer may be about to close the file. Everything slow waits for the worker.
+    /// <summary>
+    /// Asking who has a file open means opening it for an instant. If a program is just replacing or renaming that file,
+    /// its save fails. So wait until a quick save is over, and never ask about a file that was renamed or replaced:
+    /// nobody is writing it any more.
+    /// </summary>
     void Look()
     {
+        var waiting = new Dictionary<string, (bool Created, DateTime Time)>(StringComparer.OrdinalIgnoreCase);
+        var due = new Queue<(string Path, DateTime Time)>();
+        // Files that were just renamed or replaced, or that keep being saved in one go, and until when to leave them alone.
+        var leave = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        var closed = new Dictionary<string, (int Times, DateTime Last)>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            foreach (var c in _changes.GetConsumingEnumerable(_stop.Token))
+            while (!_stop.IsCancellationRequested)
             {
-                lock (_waiting) _waiting.Remove(c.Path);
-                var (pids, size) = OpenFiles.Of(c.Path);
-                var seen = new Seen(c.Created, c.Path, c.OldPath, c.Time, [.. pids.Where(p => p > 4).Select(p => (p, Programs.PathOf(p)))], size);
-                if (!_queue.TryAdd(seen)) Interlocked.Increment(ref _missed);
+                int wait = due.TryPeek(out var next) ? (int)Math.Clamp((next.Time + Settle - DateTime.Now).TotalMilliseconds, 0, 250) : 250;
+                if (_changes.TryTake(out var c, wait, _stop.Token))
+                {
+                    lock (_waiting) _waiting.Remove(c.Path);
+                    if (c.OldPath != null)
+                    {
+                        bool created = waiting.Remove(c.OldPath, out var before) && before.Created;
+                        waiting.Remove(c.Path);
+                        if (leave.Count > 5000) foreach (var old in leave.Where(x => x.Value < DateTime.Now).Select(x => x.Key).ToList()) leave.Remove(old);
+                        leave[c.Path] = c.Time.AddSeconds(1);
+                        // Windows gives a file this name for an instant while a program replaces it. The new one follows at once.
+                        if (System.IO.Enumeration.FileSystemName.MatchesSimpleExpression("*~RF*.TMP", c.Path)) { leave[c.OldPath] = c.Time.AddSeconds(1); continue; }
+                        Pass(new(created, c.Path, c.OldPath, c.Time, [], Listing(c.Path).Size));
+                    }
+                    else if (leave.TryGetValue(c.Path, out var until) && c.Time < until) Pass(new(c.Created, c.Path, null, c.Time, [], Listing(c.Path).Size));
+                    else if (waiting.TryAdd(c.Path, (c.Created, c.Time))) due.Enqueue((c.Path, c.Time));
+                }
+                while (due.TryPeek(out next) && DateTime.Now - next.Time >= Settle)
+                {
+                    due.Dequeue();
+                    // Renamed in the meantime, or waiting again since a later change.
+                    if (!waiting.TryGetValue(next.Path, out var w) || w.Time != next.Time) continue;
+                    waiting.Remove(next.Path);
+                    var (pids, size) = OpenFiles.Of(next.Path);
+                    // A program that keeps saving in one go is never seen, and asking again and again only gets in its way.
+                    if (pids.Count > 0) closed.Remove(next.Path);
+                    else
+                    {
+                        if (closed.Count > 5000) closed.Clear();
+                        int times = closed.TryGetValue(next.Path, out var k) && DateTime.Now - k.Last < TimeSpan.FromSeconds(10) ? k.Times + 1 : 1;
+                        closed[next.Path] = (times, DateTime.Now);
+                        if (times >= 3) leave[next.Path] = DateTime.Now.AddSeconds(5);
+                    }
+                    Pass(new(w.Created, next.Path, null, w.Time, [.. pids.Where(p => p > 4).Select(p => (p, Programs.PathOf(p)))], size));
+                }
             }
         }
         catch (OperationCanceledException) { }
+    }
+
+    void Pass(Seen seen) { if (!_queue.TryAdd(seen)) Interlocked.Increment(ref _missed); }
+
+    /// <summary>What the folder says about a file. Unlike asking the file itself, this can't get in anybody's way.</summary>
+    static (bool Exists, bool Folder, long Size) Listing(string path)
+    {
+        try
+        {
+            foreach (var e in new DirectoryInfo(Path.GetDirectoryName(path)!).EnumerateFileSystemInfos(Path.GetFileName(path)))
+                if (e.Name.Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase)) return (true, e is DirectoryInfo, e is FileInfo f ? f.Length : -1);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return (false, false, -1);
     }
 
     void Work()
@@ -232,7 +286,7 @@ public sealed class WriteWatch : IDisposable
 
     void Handle(Seen s)
     {
-        if (Directory.Exists(s.Path)) return;
+        if (Listing(s.Path).Folder) return;
         // Programs often write a temporary file and then give it its real name. Keep that as one row.
         if (s.OldPath != null && _live.Remove(s.OldPath, out var moved))
         {
@@ -311,7 +365,7 @@ public sealed class WriteWatch : IDisposable
     void Finish(FileWrite row)
     {
         row.State = WriteState.Done;
-        row.Gone = !File.Exists(row.File);
+        row.Gone = !Listing(row.File).Exists;
         row.Notify();
         _finished.Add(row);
     }

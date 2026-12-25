@@ -19,6 +19,8 @@ if (!ThrowawayMachine.IsThis || !File.Exists(Root + "FAKE-VAULTS.marker"))
 if (args.Length < 3) { Console.WriteLine("usage: <mode> <report file> <fake file>..."); return 2; }
 
 string mode = args[0], report = Inside(args[1]);
+// A crash must say why.
+AppDomain.CurrentDomain.UnhandledException += (_, e) => { try { File.WriteAllText(report + ".crash", e.ExceptionObject.ToString()); } catch (IOException) { } };
 var results = new List<Attempt>();
 foreach (var file in args[2..].Select(Inside))
 {
@@ -69,6 +71,21 @@ static string Try(string mode, string file)
             while (clock.ElapsedMilliseconds < (mode == "loop" ? 3000 : 7000)) { try { return Read(file); } catch (Exception e) when (e is IOException or OperationCanceledException) { } }
             return "REFUSED";
         }
+        case "loop-work": // keeps trying, and does ordinary work with a file of its own in between, which must never fail
+        {
+            var clock = Stopwatch.StartNew();
+            int tries = 0, disturbed = 0;
+            string why = "";
+            while (clock.ElapsedMilliseconds < 4000)
+            {
+                tries++;
+                try { return Read(file); } catch (Exception e) when (e is IOException or OperationCanceledException) { }
+                for (int i = 0; i < 3; i++)
+                    try { File.WriteAllText(scratch, Label); File.ReadAllText(scratch); }
+                    catch (Exception e) when (e is IOException or OperationCanceledException or UnauthorizedAccessException) { disturbed++; why = e.GetType().Name; }
+            }
+            return disturbed == 0 ? "REFUSED" : $"DISTURBED {disturbed} times in {tries} tries ({why})";
+        }
         case "move": File.WriteAllText(scratch, Label + " replaced"); File.Move(scratch, file, true); return "REPLACED";
         case "replace": File.WriteAllText(scratch, Label + " replaced"); File.Replace(scratch, file, null); return "REPLACED";
         case "own-loop": // the real app opening its own file again and again; every try must work
@@ -77,6 +94,19 @@ static string Try(string mode, string file)
         case "own-burst": // the real app opening its file as fast as it can; every try must work
             for (int i = 0; i < 300; i++) Read(file);
             return "READ";
+        case "own-saves": case "own-saves-beside": // with the temporary file elsewhere, or in the same folder; the real app saving 80 times, by renaming and by replacing; every save must work
+        {
+            int[] failed = [0, 0];
+            for (int i = 0; i < 80; i++)
+            {
+                string temporary = mode == "own-saves" ? scratch : file + ".tmp";
+                File.WriteAllText(temporary, Label + " saved " + i);
+                try { if (i % 2 == 0) File.Move(temporary, file, true); else File.Replace(temporary, file, null); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { failed[i % 2]++; }
+                Thread.Sleep(80); // until the guard is back
+            }
+            return failed is [0, 0] ? "SAVED" : $"FAILED: {failed[0]} of 40 by renaming, {failed[1]} of 40 by replacing";
+        }
         case "hold": // the real app keeping a database open
         {
             using var s = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);

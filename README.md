@@ -83,7 +83,7 @@ SSH keys and cloud logins stay on **Watch only** unless you block them yourself,
 
 ## What it can't do
 
-- **Stop everything.** Malware with administrator rights, or hidden inside your real browser, gets past it.
+- **Stop everything.** Malware with administrator rights, or hidden inside your real browser, gets past it. The guard also depends on timing. The gaps the tests found are [fixed](docs/how-it-works.md#rare-problems-the-tests-found), but there may be others.
 - **Guard files that are in use.** While an app keeps a file open, another program can read that file. For Chrome-type browsers, `Local State`, which holds the key to the saved passwords, was still guarded in the tests while the stand-in browser was running.
 - **Always name the writer.** A program that writes a small file and closes it at once shows as unknown, because Windows doesn't say who changed a file.
 - **Name programs with higher rights.** While the vault's own app is closed, programs it can't identify are refused.

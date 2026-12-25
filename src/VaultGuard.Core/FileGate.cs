@@ -49,6 +49,10 @@ public sealed unsafe class FileGate : IDisposable
     public DateTime WaitingSince { get; private set; }
     public DateTime NextTry { get; set; } = DateTime.MinValue;
     public int FailedTries { get; private set; }
+    /// <summary>The file was gone at the last look.</summary>
+    public bool Missing { get; set; }
+    /// <summary>How often in a row the real app was still in the middle of something when the file should have been locked.</summary>
+    public int AppUnfinished { get; set; }
     public int LastError { get; private set; }
     /// <summary>What the current decision is doing, to explain it if it gets stuck.</summary>
     public string Step { get; set; } = "";
@@ -72,7 +76,7 @@ public sealed unsafe class FileGate : IDisposable
             if (h.IsInvalid) { LastError = Marshal.GetLastPInvokeError(); h.Dispose(); FailedTries++; return false; }
             _handle = h;
             Id = FileId.Of(h);
-            if (Request()) { FailedTries = 0; return true; }
+            if (Request()) { FailedTries = AppUnfinished = 0; return true; }
             CloseFile();
             FailedTries++;
             return false;
@@ -106,7 +110,15 @@ public sealed unsafe class FileGate : IDisposable
 
     public void NoteBusy() => FailedTries++;
 
-    /// <summary>Which programs have this file open right now. Asking disturbs nobody, unlike trying to open it.</summary>
+    /// <summary>Forgets earlier failures, so the next tries follow each other quickly.</summary>
+    public void TryAgainNow()
+    {
+        FailedTries = 0;
+        NextTry = DateTime.UtcNow;
+    }
+
+    /// <summary>Which programs have this file open right now.</summary>
+    /// <remarks>Asking makes a program that is just replacing the file fail, so make sure the real app is paused and finished.</remarks>
     public List<int> Users() => OpenFiles.Of(FilePath).Pids;
 
     /// <summary>Turns away everyone who is waiting and stays on guard. Returns false if it had to let go of the file.</summary>
@@ -127,10 +139,16 @@ public sealed unsafe class FileGate : IDisposable
             for (long end = Environment.TickCount64 + 50; ok && Environment.TickCount64 < end && stillWaiting();) Thread.Yield();
 
             State = GateState.Idle;
-            if (ok && Request()) return true;
+            // Locking again fails while somebody is still in the middle of opening or closing the file. Keep holding it
+            // until that has passed, because letting go would let everyone in.
+            for (long end = Environment.TickCount64 + 500; ok; Thread.Yield())
+            {
+                if (Request()) return true;
+                if (Environment.TickCount64 > end) break;
+            }
             CloseFile();
             NextTry = DateTime.MinValue;
-            return ok;
+            return false;
         }
     }
 

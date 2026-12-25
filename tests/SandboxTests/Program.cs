@@ -22,7 +22,7 @@ string thief = Install(Root + @"Downloads\free-game", "free-game.exe");
 string impostor = Install(Root + @"Temp", "chrome.exe");
 string chrome = Install(@"C:\Program Files\Google\Chrome\Application", "chrome.exe");
 
-if (groups.Contains("Guard")) { QueueTests(); GuardTests(); }
+if (groups.Contains("Guard")) { RelockTest(); QueueTests(); GuardTests(); }
 if (groups.Contains("Features")) FeatureTests();
 
 string Line(Result r) => $"{(r.Ok ? "PASS" : "FAIL")}  [{r.Group}] {r.Name}{(r.Detail.Length > 0 ? "  -- " + r.Detail : "")}";
@@ -32,6 +32,42 @@ if (groups.Contains("Features")) SeedForPictures();
 return results.Count > 0 && results.All(r => r.Ok) ? 0 : 1;
 
 // ---------------------------------------------------------------- turning away strangers queued beside the real app
+
+// Windows doesn't lock a file again while anybody else still has a handle to it, even one that only shows its size and
+// date. This used to make the guard let go of the file, right in front of a thief that kept trying.
+void RelockTest()
+{
+    string file = Path.Combine(home, "relock.txt");
+    Directory.CreateDirectory(home);
+    File.WriteAllText(file, Label + " relock");
+    using var arrived = new ManualResetEventSlim();
+    bool refuse = false;
+    FileGate gate = null!;
+    gate = new FileGate(file, new Vault { Id = "test", Name = "Test", Category = "", FindFiles = () => [] },
+        _ => { if (Volatile.Read(ref refuse)) gate.Refuse(() => false); else arrived.Set(); });
+    bool armed = gate.TryArm();
+    var t = Task.Run(() => Run(thief, "loop", file, 40000));
+    bool came = arrived.Wait(15000);
+    Volatile.Write(ref refuse, true);
+    var clock = Stopwatch.StartNew();
+    bool kept;
+    int error;
+    using (var looking = Native.CreateFileW(file, 0x80, 7, 0, 3, 0, 0)) // attributes only
+    {
+        bool opened = !looking.IsInvalid;
+        var closeSoon = Task.Run(() => { Thread.Sleep(200); looking.Dispose(); });
+        kept = gate.Refuse(() => false);
+        error = gate.LastError;
+        closeSoon.Wait();
+        came &= opened;
+    }
+    double ms = clock.Elapsed.TotalMilliseconds;
+    string got = t.Result[0].Result;
+    var state = gate.State;
+    gate.Dispose();
+    Add(new("Guard", "The guard holds on to a file until Windows lets it lock the file again",
+        armed && came && kept && got == "REFUSED" && ms >= 150, $"locked again: {kept} after {ms:0} ms (last error {error}, {state}); thief: {got}"));
+}
 
 // With the whole guard running, five thieves rarely end up in the queue together with the real app. Here they always do.
 void QueueTests()
@@ -161,9 +197,25 @@ void GuardTests()
         return (got.All(x => x == "REFUSED"), string.Join(",", got));
     });
 
+    foreach (var (withApp, late) in new[] { (false, false), (true, false), (false, true) })
+        Case($"A refused program's work on its own files is never disturbed{(withApp ? ", even next to the real app" : late ? ", even when the computer stalls" : "")}", VaultMode.Block, (_, ev, _) =>
+        {
+            if (late) OpenerFinder.BeforeCancel = () => Thread.Sleep(Random.Shared.Next(250, 450));
+            var tasks = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "loop-work", key, late ? 20000 : 12000))).ToArray();
+            string own = "not started";
+            if (withApp) { Until(() => ev.Any(e => e.Program == "free-game.exe"), 5000); own = Run(chrome, "own-loop", key)[0].Result; }
+            var got = tasks.Select(t => t.Result[0].Result).ToList();
+            OpenerFinder.BeforeCancel = null;
+            return (got.All(x => x == "REFUSED") && (!withApp || own == "READ"), $"{string.Join(", ", got)}; real app: {own}");
+        });
     Case("The real app opens its own file", VaultMode.Block, (_, ev, _) => Expect("READ", chrome, "read", key, ev));
     Case("The real app can save by renaming", VaultMode.Block, (_, ev, _) => Expect("REPLACED", chrome, "move", key, ev));
     Case("The real app can save by replacing", VaultMode.Block, (_, ev, _) => Expect("REPLACED", chrome, "replace", key, ev));
+    Case("The real app saves 80 times in a row without one failure", VaultMode.Block, (engine, _, _) =>
+    {
+        string got = Run(chrome, "own-saves", key, 40000)[0].Result;
+        return (got == "SAVED" && engine.Decisions >= 40, $"{got}; the guard was back for {engine.Decisions} of them");
+    });
     Case("The guard returns after the real app is done", VaultMode.Block, (_, ev, _) =>
     {
         Run(chrome, "read", key);
@@ -204,8 +256,44 @@ void GuardTests()
         var o = Run(chrome, "own-burst", key);
         return (o[0].Result == "READ", $"real app: {o[0].Result} in {o[0].Ms} ms; thief: {t.Result[0].Result}");
     });
-    Case("A brand-new thief arriving in the same instant as the real app gets nothing", VaultMode.Block, (engine, ev, _) =>
+    Case("The real app isn't refused when it starts while the guard stalls", VaultMode.Block, (_, ev, _) =>
     {
+        Run(chrome, "read", key); // the first start is slow
+        Task<List<Attempt>>? app = null;
+        double stalled = 0;
+        int stalls = 0;
+        GuardEngine.BeforeRefusing = gate =>
+        {
+            if (Interlocked.Increment(ref stalls) > 1) return;
+            var clock = Stopwatch.StartNew();
+            app = Task.Run(() => Run(chrome, "read", key));
+            Until(() => OpenerFinder.Find(gate.FilePath, gate.Id).Where(o => o.Confirmed).Select(o => o.Pid).Distinct().Count() > 1, 2000);
+            stalled = clock.Elapsed.TotalMilliseconds;
+        };
+        List<Attempt> t;
+        try { t = Run(thief, "read", key); } finally { GuardEngine.BeforeRefusing = null; }
+        string own = app?.Result[0].Result ?? "never started";
+        return (own == "READ" && t[0].Result == "REFUSED" && stalled < 1950, $"real app: {own}; thief: {t[0].Result}; stalled for {stalled:0} ms");
+    });
+    Case("The real app opens its file while the computer is overloaded", VaultMode.Block, (_, ev, _) =>
+    {
+        using var stop = new CancellationTokenSource();
+        for (int i = 0; i < Environment.ProcessorCount; i++)
+            new Thread(() => { while (!stop.IsCancellationRequested) { var c = Stopwatch.StartNew(); while (c.ElapsedMilliseconds < 25) Thread.SpinWait(500); Thread.Sleep(5); } }) { IsBackground = true }.Start();
+        try
+        {
+            var t = Task.Run(() => Run(thief, "long-loop", key, 16000));
+            Until(() => ev.Any(e => e.Program == "free-game.exe"), 5000);
+            int starts = 0, bad = 0;
+            while (!t.IsCompleted) { starts++; if (Run(chrome, "own-burst", key, slow: true)[0].Result != "READ") bad++; }
+            return (bad == 0 && t.Result[0].Result == "REFUSED", $"the app failed {bad} of {starts} times; thief: {t.Result[0].Result}");
+        }
+        finally { stop.Cancel(); }
+    });
+    foreach (bool spent in (bool[])[false, true])
+    Case($"A brand-new thief arriving in the same instant as the real app gets nothing{(spent ? ", even when other programs may not be held any longer" : "")}", VaultMode.Block, (engine, ev, _) =>
+    {
+        GuardEngine.HoldLimit = spent ? -1 : 1000;
         int got = 0;
         var answers = new List<string>();
         for (int i = 0; i < 32; i++)
@@ -215,7 +303,8 @@ void GuardTests()
             if (a[0].Result == "READ") got++;
             answers.Add($"{a[0].Result}/{owner.Result[0].Result}");
         }
-        return (got == 0 && answers.All(x => x.EndsWith("/READ")), $"got in {got} of 32 times (thief/real app: {string.Join(", ", answers.GroupBy(x => x).Select(x => $"{x.Count()}x {x.Key}"))}); pauses skipped: {engine.BriefSkipped}; frozen or got in: {string.Join(" / ", ev.Where(e => e.Outcome is Outcome.Frozen or Outcome.GotIn).Select(e => $"{e.Outcome}: {e.ReasonText}"))}");
+        GuardEngine.HoldLimit = 1000;
+        return (got == 0 && answers.All(x => x.EndsWith("/READ")), $"got in {got} of 32 times (thief/real app: {string.Join(", ", answers.GroupBy(x => x).Select(x => $"{x.Count()}x {x.Key}"))}); pauses skipped: {engine.BriefSkipped}, longest {engine.LongestHold:0} ms; app unfinished {engine.Unfinished} times; frozen or got in: {string.Join(" / ", ev.Where(e => e.Outcome is Outcome.Frozen or Outcome.GotIn).Select(e => $"{e.Outcome}: {e.ReasonText}"))}");
     });
     foreach (var (how, mode) in new[] { ("read through a hard link", "link"), ("replace a file", "move"), ("copy a file", "copy") })
         Case($"With the app running, a stranger can't {how}", VaultMode.Block, (_, ev, _) =>
@@ -449,6 +538,15 @@ void WriteTests(Action<string, Func<(bool, string)>> check)
         var kept = log.Recent(10);
         return (kept.Count == 1 && kept[0].Program == "free-game.exe", Show(kept));
     }));
+    foreach (var (where, mode) in new[] { ("in the same folder", "own-saves-beside"), ("in another folder", "own-saves") })
+        check($"Listing writes never makes a save fail (temporary file {where})", () => Watch((_, rows, _) =>
+        {
+            string file = Path.Combine(docs, "report.txt");
+            File.WriteAllText(file, Label);
+            string got = Run(chrome, mode, file, 40000)[0].Result;
+            Until(() => !rows.IsEmpty, 2000);
+            return (got == "SAVED" && rows.Count == 1 && rows.All(r => r.File == file), $"{got}; {rows.Count} rows: {string.Join(", ", rows.Select(r => r.FileName).Distinct().Take(4))}");
+        }));
     check("Quick writes never get a wrong name", () => Watch((_, rows, _) =>
     {
         string[] files = [.. Enumerable.Range(0, 40).Select(i => Path.Combine(docs, $"quick{i % 20}.txt"))]; // 20 new, then changed again
@@ -463,11 +561,13 @@ void WriteTests(Action<string, Func<(bool, string)>> check)
     {
         var clock = Stopwatch.StartNew();
         for (int i = 0; i < 3000; i++) File.WriteAllText(Path.Combine(docs, $"f{i}.txt"), Label);
-        Until(() => rows.Count >= 3000, 20000);
+        double written = clock.Elapsed.TotalSeconds;
+        // A slow computer may take its time, as long as the list keeps growing.
+        for (int before = -1; rows.Count < 3000 && rows.Count > before && clock.Elapsed.TotalSeconds < 90;) { before = rows.Count; int b = before; Until(() => rows.Count >= 3000 || rows.Count > b + 200, 6000); }
         double seconds = clock.Elapsed.TotalSeconds;
         w.Dispose();
         int saved = log.Recent(5000).Count;
-        return ((rows.Count == 3000 || w.Missed > 0) && saved == rows.Count, $"{rows.Count} listed in {seconds:0.0} s, {saved} saved, missed reports: {w.Missed}");
+        return ((rows.Count == 3000 || w.Missed > 0) && saved == rows.Count, $"written in {written:0.0} s, {rows.Count} listed in {seconds:0.0} s, {saved} saved, missed reports: {w.Missed}");
     }));
     check("A change to a vault file names the real app", () =>
     {
@@ -552,7 +652,7 @@ string Install(string folder, string exe)
 }
 
 /// The result is FROZEN when the program was still there at the end of the wait, and ENDED when it closed without a report.
-List<Attempt> Run(string exe, string mode, object files, int timeout = 12000)
+List<Attempt> Run(string exe, string mode, object files, int timeout = 12000, bool slow = false)
 {
     string report = Root + @"out\" + Guid.NewGuid().ToString("N") + ".json";
     var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
@@ -560,8 +660,9 @@ List<Attempt> Run(string exe, string mode, object files, int timeout = 12000)
     info.ArgumentList.Add(report);
     foreach (var f in files as string[] ?? [(string)files]) info.ArgumentList.Add(f);
     using var p = Process.Start(info)!;
+    if (slow) try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch (InvalidOperationException) { }
     if (!p.WaitForExit(timeout)) return [new("", "FROZEN", timeout)];
-    if (!File.Exists(report)) return [new("", $"ENDED (0x{p.ExitCode:X})", 0)];
+    if (!File.Exists(report)) return [new("", $"ENDED (0x{p.ExitCode:X}) {(File.Exists(report + ".crash") ? File.ReadAllText(report + ".crash").ReplaceLineEndings(" ") : "")}", 0)];
     return JsonSerializer.Deserialize<List<Attempt>>(File.ReadAllText(report))!;
 }
 

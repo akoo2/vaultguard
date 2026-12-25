@@ -40,10 +40,20 @@ Letting the real app in means letting go of the file, and then everyone waiting 
 1. Pause the strangers.
 2. Cancel their requests while they are paused. They leave the queue without running any of their own code, so they can't ask again.
 3. Look again, until no stranger is waiting.
-4. Let the real app in, and lock the file again as soon as it is done.
+4. Let the real app in, and lock the file again as soon as it is done. If the app is halfway through replacing the file, wait until it has finished.
 5. Let the strangers continue. They get their refusal.
 
 An earlier version let a stranger run for an instant so that it could receive its refusal. A program that kept retrying could use that instant to ask again, and sometimes got in. The tests now create this situation on purpose in every run.
+
+### Rare problems the tests found
+
+These showed up only now and then, and were fixed before the first release. Each now has its own check:
+
+- **Letting go of the file.** Windows can refuse to lock a file again while another program is still opening it. VaultGuard then let go of the file, and strangers that kept trying got in. Now it holds on until the lock works, and reports a problem if it ever doesn't.
+- **Refusing the real app.** If the computer stalled for a moment, an app that had just started could be refused together with a stranger. Now VaultGuard looks again if its list of running programs is older than 15 milliseconds.
+- **Locking too early.** An app that saves by replacing its file could fail, because VaultGuard asked who had the file open, or locked it, before the app had finished. Now it waits for that first.
+- **A thief slipping in with the real app.** Unknown programs are held for a moment while the real app opens its file, but only for a tenth of the time, so they aren't slowed down much. Once that was used up, a stealer that had just started could get in. Now programs are always held in their first five seconds.
+- **Disturbing a refused program's other work.** If the computer stalled, cancelling its request could hit the next file it used. A cancel is now dropped before the program continues.
 
 Code: [`GuardEngine.cs`](../src/VaultGuard.Core/GuardEngine.cs)
 
@@ -53,7 +63,9 @@ A program that reaches for three or more vaults within 60 seconds, or that opens
 
 ## File writes
 
-This is a separate part. Windows reports that a file changed, but not who changed it. VaultGuard asks at once which programs have the file open. If the writer has already closed it, the list says "Unknown program" instead of guessing.
+This is a separate part. Windows reports that a file changed, but not who changed it. VaultGuard asks a moment later which programs have the file open. If the writer has already closed it, the list says "Unknown program" instead of guessing.
+
+Asking means opening the file for an instant, and that can make a save fail if it happens while a program is replacing the file. So VaultGuard waits a quarter of a second first, and doesn't ask about files that were just renamed or replaced.
 
 Code: [`WriteWatch.cs`](../src/VaultGuard.Core/WriteWatch.cs)
 

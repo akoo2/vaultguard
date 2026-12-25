@@ -125,36 +125,85 @@ public static unsafe class OpenerFinder
     {
         foreach (int id in opener.Threads)
         {
+            var order = new CancelOrder(opener.Pid);
             var helper = new Thread(() =>
             {
+                BeforeCancel?.Invoke();
                 IntPtr thread = Native.OpenThread(Native.THREAD_TERMINATE, false, id);
                 if (thread != 0)
                 {
-                    Native.CancelSynchronousIo(thread);
+                    if (Interlocked.CompareExchange(ref order.State, 1, 0) == 0) Native.CancelSynchronousIo(thread);
                     Native.CloseHandle(thread);
                 }
-                Cancelling.TryRemove(id, out _);
+                Cancelling.TryRemove(new(id, order));
             }, 128 << 10) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
-            if (Cancelling.TryAdd(id, true)) helper.Start();
+            if (Cancelling.TryAdd(id, order)) helper.Start();
         }
     }
 
+    /// <summary>
+    /// Drops the cancels for a program that haven't begun. Call it before the program continues: a cancel stops whatever
+    /// the thread is doing at that moment, so a late one would hit its next file, which is none of our business.
+    /// </summary>
+    public static void DropCancels(int pid)
+    {
+        foreach (var (id, order) in Cancelling)
+            if (order.Pid == pid && Interlocked.CompareExchange(ref order.State, 2, 0) == 0) Cancelling.TryRemove(new(id, order));
+    }
+
+    /// <summary>Lets the tests make a cancel start late.</summary>
+    internal static Action? BeforeCancel;
+
+    sealed class CancelOrder(int pid)
+    {
+        public readonly int Pid = pid;
+        public int State; // 0 waiting to start, 1 begun, 2 dropped
+    }
+
     /// <summary>Threads with a cancel on its way, so each gets only one helper.</summary>
-    static readonly ConcurrentDictionary<int, bool> Cancelling = new();
+    static readonly ConcurrentDictionary<int, CancelOrder> Cancelling = new();
 
     /// <summary>A program told to pause can still be finishing a system call; this waits a moment until it is really still.</summary>
-    public static void WaitUntilStill(HashSet<int> pids)
+    /// <param name="finished">
+    /// Also wait until it isn't opening, renaming or replacing any file any more. Otherwise a program waiting for Windows counts as still, even
+    /// one that is halfway through replacing a file.
+    /// </param>
+    /// <returns>false if it is still busy, for example because the computer is overloaded.</returns>
+    public static bool WaitUntilStill(HashSet<int> pids, bool finished = false)
     {
-        for (long end = Environment.TickCount64 + 10; Environment.TickCount64 < end; Thread.Yield())
+        for (long end = Environment.TickCount64 + 50; Environment.TickCount64 < end; Thread.Yield())
         {
             bool busy = false;
             WalkProcesses((p, threads, count) =>
             {
                 if (!pids.Contains(p.Pid)) return;
-                for (int i = 0; i < count; i++) busy |= *(int*)(threads + i * 0x50 + 0x44) is 1 or 2 or 3 or 7; // ready, running, standby, deferred
+                for (int i = 0; i < count; i++)
+                {
+                    int state = *(int*)(threads + i * 0x50 + 0x44), reason = *(int*)(threads + i * 0x50 + 0x48);
+                    busy |= state is 1 or 2 or 3 or 7; // ready, running, standby, deferred
+                    // Windows pauses a thread only once its system call is over, and then gives this as the reason it waits.
+                    if (finished && !busy && state is (5 or 6) && reason is not (5 or 12)) busy = OnFiles((int)*(long*)(threads + i * 0x50 + 0x30));
+                }
             });
-            if (!busy) return;
+            if (!busy) return true;
         }
+        return false;
+    }
+
+    /// <summary>Whether a waiting thread is in the middle of opening, renaming or replacing a file.</summary>
+    static bool OnFiles(int id)
+    {
+        IntPtr thread = Native.OpenThread(Native.THREAD_QUERY_INFORMATION | Native.THREAD_GET_CONTEXT, false, id);
+        if (thread == 0) return false; // it has ended
+        try
+        {
+            long* last = stackalloc long[3];
+            if (Native.NtQueryInformationThread(thread, 21, last, 24, null) != 0 &&
+                Native.NtQueryInformationThread(thread, 21, last, 16, null) != 0) return true; // it moved on just now, so look again
+            int call = (ushort)last[1];
+            return call == CreateCall || call == OpenCall || call == RenameCall;
+        }
+        finally { Native.CloseHandle(thread); }
     }
 
     public static Dictionary<int, RunningProcess> Processes()
