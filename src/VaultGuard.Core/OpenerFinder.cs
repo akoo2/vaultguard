@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -116,35 +117,30 @@ public static unsafe class OpenerFinder
 
     /// <summary>Refuses one waiting program: its open fails, while others waiting for the same file are left alone.</summary>
     /// <remarks>
-    /// Windows cancels only once the program runs, so our pause is lifted for that instant and put back before the
-    /// program can do much. A helper does the waiting, because one program must never hold up a decision.
+    /// Pause the program first. It leaves the queue at once and stops inside Windows, before its own code runs again, so
+    /// it can't simply ask again. The cancel call itself returns only when the program continues, so a helper thread
+    /// waits for that. Look again with <see cref="Find"/> to see whether the program is gone from the queue.
     /// </remarks>
-    public static void Cancel(Opener opener, long created)
+    public static void Cancel(Opener opener)
     {
         foreach (int id in opener.Threads)
         {
-            if (Way != 0 && Busy.TryGetValue(id, out var old) && old.IsAlive) { Nudge(old, opener.Pid, created); continue; }
-            // Its own thread, because the shared ones can all be busy just when several programs ask at once.
             var helper = new Thread(() =>
             {
                 IntPtr thread = Native.OpenThread(Native.THREAD_TERMINATE, false, id);
-                if (thread == 0) return;
-                Native.CancelSynchronousIo(thread);
-                Native.CloseHandle(thread);
-            }) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
-            Busy[id] = helper;
-            helper.Start();
-            if (Way == 0) Programs.WhileRunning(opener.Pid, created, () => helper.Join(50)); else Nudge(helper, opener.Pid, created);
+                if (thread != 0)
+                {
+                    Native.CancelSynchronousIo(thread);
+                    Native.CloseHandle(thread);
+                }
+                Cancelling.TryRemove(id, out _);
+            }, 128 << 10) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
+            if (Cancelling.TryAdd(id, true)) helper.Start();
         }
     }
 
-    public static int Way; // experiment
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Thread> Busy = new();
-    static void Nudge(Thread helper, int pid, long created)
-    {
-        if (helper.Join(1) || Way == 1) return;
-        for (int i = 0; i < 40 && helper.IsAlive; i++) Programs.WhileRunning(pid, created, () => { });
-    }
+    /// <summary>Threads with a cancel on its way, so each gets only one helper.</summary>
+    static readonly ConcurrentDictionary<int, bool> Cancelling = new();
 
     /// <summary>A program told to pause can still be finishing a system call; this waits a moment until it is really still.</summary>
     public static void WaitUntilStill(HashSet<int> pids)

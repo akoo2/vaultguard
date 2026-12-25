@@ -166,18 +166,6 @@ public static unsafe class Programs
         }
     }
 
-    /// <summary>Lifts our own pauses for an instant. Some requests to a program can't finish while it is paused.</summary>
-    public static void WhileRunning(int pid, long created, Action act)
-    {
-        lock (Pauses)
-        {
-            int paused = Pauses.GetValueOrDefault((pid, created));
-            for (int i = 0; i < paused; i++) Resume(pid, created);
-            try { act(); }
-            finally { for (int i = 0; i < paused; i++) Suspend(pid, created); }
-        }
-    }
-
     public static bool End(int pid, long created) => With(pid, created, Native.PROCESS_TERMINATE, h => Native.TerminateProcess(h, 1));
 
     public static bool CameFromInternet(string path)

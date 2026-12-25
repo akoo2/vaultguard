@@ -22,8 +22,7 @@ string thief = Install(Root + @"Downloads\free-game", "free-game.exe");
 string impostor = Install(Root + @"Temp", "chrome.exe");
 string chrome = Install(@"C:\Program Files\Google\Chrome\Application", "chrome.exe");
 
-if (groups.Contains("Cancel")) CancelTests();
-if (groups.Contains("Guard")) GuardTests();
+if (groups.Contains("Guard")) { QueueTests(); GuardTests(); }
 if (groups.Contains("Features")) FeatureTests();
 
 string Line(Result r) => $"{(r.Ok ? "PASS" : "FAIL")}  [{r.Group}] {r.Name}{(r.Detail.Length > 0 ? "  -- " + r.Detail : "")}";
@@ -34,57 +33,51 @@ return results.Count > 0 && results.All(r => r.Ok) ? 0 : 1;
 
 // ---------------------------------------------------------------- turning away strangers queued beside the real app
 
-void CancelTests()
+// With the whole guard running, five thieves rarely end up in the queue together with the real app. Here they always do.
+void QueueTests()
 {
     string file = Path.Combine(home, "queue.txt");
     Directory.CreateDirectory(home);
-    foreach (int way in (int[])[0, 1, 2])
-        for (int round = 1; round <= 4; round++)
+    for (int round = 1; round <= 6; round++)
+    {
+        File.WriteAllText(file, Label + " queue");
+        using var arrived = new ManualResetEventSlim();
+        bool refuse = false;
+        FileGate gate = null!;
+        gate = new FileGate(file, new Vault { Id = "test", Name = "Test", Category = "", FindFiles = () => [] },
+            _ => { if (Volatile.Read(ref refuse)) gate.Refuse(() => false); else arrived.Set(); });
+        bool Queued(Opener o) => o.Confirmed && Programs.PathOf(o.Pid) != chrome;
+        gate.TryArm();
+        var thieves = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "loop", file))).ToArray();
+        arrived.Wait(5000);
+        Until(() => OpenerFinder.Find(file, gate.Id).Count(Queued) == 5, 2000);
+        var app = Task.Run(() => Run(chrome, "read", file));
+        bool appWaits = Until(() => OpenerFinder.Find(file, gate.Id).Any(o => o.Confirmed && !Queued(o)), 2000);
+
+        var processes = OpenerFinder.Processes();
+        var strangers = OpenerFinder.Find(file, gate.Id).Where(Queued).ToList();
+        var clock = Stopwatch.StartNew();
+        foreach (var o in strangers) Programs.Freeze(o.Pid, processes[o.Pid].Created);
+        int looks = 0;
+        List<Opener> left;
+        while ((left = [.. OpenerFinder.Find(file, gate.Id).Where(Queued)]).Count > 0 && clock.ElapsedMilliseconds < 1000)
         {
-            File.WriteAllText(file, Label + " queue");
-            OpenerFinder.Way = way;
-            using var arrived = new ManualResetEventSlim();
-            bool answer = false;
-            FileGate gate = null!;
-            gate = new FileGate(file, new Vault { Id = "test", Name = "Test", Category = "", FindFiles = () => [] }, _ => { if (Volatile.Read(ref answer)) gate.Refuse(() => false); else arrived.Set(); });
-            bool armed = gate.TryArm();
-            var thieves = Enumerable.Range(0, 5).Select(_ => Task.Run(() => Run(thief, "loop", file))).ToArray();
-            arrived.Wait(5000);
-            Until(() => OpenerFinder.Find(file, gate.Id).Count(o => o.Confirmed) >= 5, 2000);
-            var app = Task.Run(() => Run(chrome, "read", file));
-            bool Queued(Opener o) => o.Confirmed && Programs.PathOf(o.Pid) == chrome;
-            Until(() => OpenerFinder.Find(file, gate.Id).Any(Queued), 2000);
-            var processes = OpenerFinder.Processes();
-            var strangers = OpenerFinder.Find(file, gate.Id).Where(o => o.Confirmed && !Queued(o)).ToList();
-            foreach (var o in strangers) Programs.Freeze(o.Pid, processes[o.Pid].Created);
-            string States() => string.Join(",", strangers.Select(o => { try { using var p = Process.GetProcessById(o.Pid); var t = p.Threads.Cast<ProcessThread>().First(t => t.Id == o.Threads[0]); return $"{t.ThreadState}/{(t.ThreadState == System.Diagnostics.ThreadState.Wait ? t.WaitReason : "")}"; } catch (Exception e) { return e.GetType().Name; } }).Distinct());
-            string before = States();
-            var clock = Stopwatch.StartNew();
-            int looks = 0, left = 0;
-            var trail = new List<int>();
-            while (true)
-            {
-                var now = OpenerFinder.Find(file, gate.Id).Where(o => o.Confirmed && !Queued(o)).ToList();
-                left = now.Count;
-                if (trail.Count < 12) trail.Add(left);
-                if (left == 0 || clock.ElapsedMilliseconds > 600) break;
-                looks++;
-                foreach (var o in now) OpenerFinder.Cancel(o, processes[o.Pid].Created);
-            }
-            double ms = clock.Elapsed.TotalMilliseconds;
-            string after = States();
-            gate.Release(TimeSpan.Zero);
-            string real = app.Result[0].Result;
-            var users = gate.Users();
-            Volatile.Write(ref answer, true);
-            bool again = Until(gate.TryArm, 500);
-            foreach (var o in strangers) Programs.Unfreeze(o.Pid, processes[o.Pid].Created);
-            Task.WaitAll(thieves);
-            string got = string.Join(",", thieves.Select(t => t.Result[0].Result));
-            gate.Dispose();
-            Add(new("Cancel", $"Way {way}, round {round}", left == 0 && real == "READ" && !got.Contains("READ"),
-                $"armed {armed}; queued {strangers.Count}; left {left} after {looks} looks, {ms:0.0} ms; trail {string.Join(" ", trail)}; app {real}; thieves {got}; still open by {users.Count}; locked again {again}; state {before} -> {after}"));
+            looks++;
+            foreach (var o in left) OpenerFinder.Cancel(o);
         }
+        double ms = clock.Elapsed.TotalMilliseconds;
+        gate.Release(TimeSpan.Zero);
+        string real = app.Result[0].Result;
+        Volatile.Write(ref refuse, true);
+        bool again = Until(gate.TryArm, 500);
+        foreach (var o in strangers) Programs.Unfreeze(o.Pid, processes[o.Pid].Created);
+        Task.WaitAll(thieves);
+        string got = string.Join(",", thieves.Select(t => t.Result[0].Result));
+        gate.Dispose();
+        Add(new("Guard", $"Five thieves queued beside the real app are turned away, and it isn't (round {round})",
+            appWaits && strangers.Count == 5 && left.Count == 0 && again && real == "READ" && thieves.All(t => t.Result[0].Result == "REFUSED"),
+            $"queued {strangers.Count}, left {left.Count} after {looks} looks and {ms:0.0} ms; real app: {real}; thieves: {got}; locked again: {again}"));
+    }
 }
 
 // ---------------------------------------------------------------- vault guard

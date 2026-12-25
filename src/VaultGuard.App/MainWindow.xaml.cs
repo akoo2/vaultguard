@@ -5,6 +5,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -14,14 +15,24 @@ using Microsoft.Win32;
 
 namespace VaultGuard.App;
 
-public sealed record VaultRow(Vault Vault, int ModeIndex, string Detail) { public string Name => Vault.Name; }
+public sealed class VaultRow(Vault vault, int modeIndex, string detail) : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public Vault Vault => vault;
+    public string Name => vault.Name;
+    public int ModeIndex { get; private set; } = modeIndex;
+    public string Detail { get; private set; } = detail;
+    public void Change(int mode, string text) { (ModeIndex, Detail) = (mode, text); PropertyChanged?.Invoke(this, new(null)); }
+}
+public sealed record HeroVault(string Name, bool Blocked, string State);
+public sealed record HelpStep(string Title, string Detail) { public bool Done { get; set; } }
 public sealed record StartupRow(StartupEntry Entry, bool Disabled, string Notes)
 {
     public string Name => Entry.Name;
     public string Command => Entry.Command;
     public string Action => Disabled ? "Switch back on" : "Switch off";
 }
-public sealed record ScanRow(string Title, string Notes, string Path, string Action, ScanResult? Result, QuarantinedFile? Item);
+public sealed record ScanRow(string Name, string Chip, bool Warns, string Notes, string Path, string Action, ScanResult? Result, QuarantinedFile? Item);
 
 public partial class MainWindow : Window
 {
@@ -61,14 +72,15 @@ public partial class MainWindow : Window
         FrozenList.ItemsSource = _frozen;
         HelpList.ItemsSource = new[]
         {
-            "1. Disconnect this computer from the internet.",
-            "2. On a clean device, change your email password first and sign out of all sessions. Your email can reset everything else.",
-            "3. If you have a crypto wallet, create a new one with a new seed phrase on a clean device and move your funds there. Changing the old wallet's password isn't enough.",
-            "4. Sign out everywhere and change passwords for your bank, exchanges, Discord, Steam and social accounts. Signing out matters, because stolen cookies can work without a password.",
-            "5. Turn on two-step sign-in, using an app or security key where you can.",
-            "6. Tell your bank if cards or bank logins were saved in the browser.",
-            "7. Run a full scan and a Microsoft Defender Offline scan. The safest fix is to reinstall Windows.",
+            new HelpStep("1. Disconnect this computer from the internet", "Unplug the cable or switch off Wi-Fi."),
+            new HelpStep("2. Change your email password first", "On a clean device, then sign out of all sessions. Your email can reset everything else."),
+            new HelpStep("3. Move your crypto to a new wallet", "Create one with a new seed phrase on a clean device and move your funds there. Changing the old wallet's password isn't enough."),
+            new HelpStep("4. Sign out everywhere and change passwords", "Bank, exchanges, Discord, Steam and social accounts. Signing out matters, because stolen cookies can work without a password."),
+            new HelpStep("5. Turn on two-step sign-in", "Use an app or security key where you can."),
+            new HelpStep("6. Tell your bank", "If cards or bank logins were saved in the browser."),
+            new HelpStep("7. Run a full scan and a Microsoft Defender Offline scan", "The safest fix is to reinstall Windows."),
         };
+        OnHelpStep(this, new());
         var s = Host.Settings;
         (SetWrites.IsChecked, SetAppData.IsChecked) = (s.WatchWrites, s.WatchAppData);
         (SetFreeze.IsChecked, SetClipboard.IsChecked, SetBrowser.IsChecked, SetStartup.IsChecked, SetDecoys.IsChecked) =
@@ -87,6 +99,7 @@ public partial class MainWindow : Window
         _timer.Tick += async (_, _) => await Tick();
         _timer.Start();
         RefreshHome();
+        HeroDial.Spin();
     }
 
     async Task Tick()
@@ -167,6 +180,24 @@ public partial class MainWindow : Window
 
     void OnFilterWrites(object s, RoutedEventArgs e) { if (!IsInitialized) return; _shownWrites.Refresh(); RefreshWrites(); }
     void OnSeeWrites(object s, RoutedEventArgs e) => Tabs.SelectedIndex = 1;
+    void OnSeeWho(object s, RoutedEventArgs e) => (Tabs.SelectedIndex, VaultTabs.SelectedIndex) = (2, 1);
+
+    /// <summary>Two cards side by side, or below each other in a narrow window.</summary>
+    void OnTwoColumns(object s, SizeChangedEventArgs e)
+    {
+        var grid = (Grid)s;
+        bool narrow = e.NewSize.Width < 700;
+        Grid.SetColumn(grid.Children[1], narrow ? 0 : 2);
+        Grid.SetRow(grid.Children[1], narrow ? 1 : 0);
+        grid.ColumnDefinitions[1].Width = new(narrow ? 0 : 20);
+        grid.ColumnDefinitions[2].Width = narrow ? new(0) : new(1, GridUnitType.Star);
+    }
+
+    void OnHelpStep(object s, RoutedEventArgs e)
+    {
+        var steps = HelpList.Items.Cast<HelpStep>().ToList();
+        HelpDone.Text = $"{steps.Count(x => x.Done)} of {steps.Count} done";
+    }
     void OnClearWrites(object s, RoutedEventArgs e)
     {
         if (MessageBox.Show("Clear the list of file writes? The files themselves stay as they are.", "VaultGuard", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
@@ -190,18 +221,25 @@ public partial class MainWindow : Window
     {
         var found = Host.Engine.Vaults.Where(v => Host.Engine.Coverage(v.Id).Total > 0).ToList();
         int blocking = found.Count(v => Host.Settings.ModeOf(v.Id) == VaultMode.Block);
-        Status.Text = found.Count == 0 ? "No vaults found yet" : blocking == 0 ? "Watching only, not blocking" : $"Blocking strangers from {blocking} of {found.Count} vaults";
+        Status.Text = found.Count == 0 ? "No vaults found yet" : blocking == 0 ? "Watching only, not blocking"
+            : $"Strangers are blocked from {(blocking == found.Count ? (blocking == 1 ? "your vault" : $"all {blocking} vaults") : $"{blocking} of {found.Count} vaults")}";
+        var hero = found.Select(v => (v.Name, Mode: Host.Settings.ModeOf(v.Id)))
+            .Select(v => new HeroVault(v.Name, v.Mode == VaultMode.Block, v.Mode switch { VaultMode.Block => "blocked", VaultMode.Watch => "watched only", _ => "off" })).ToList();
+        if (HeroVaults.ItemsSource is not List<HeroVault> old || !old.SequenceEqual(hero))
+        {
+            HeroVaults.ItemsSource = hero;
+            HeroDial.Sections = string.Concat(hero.Select(h => h.Blocked ? 'B' : 'W'));
+        }
         var (guarded, total) = found.Aggregate((0, 0), (a, v) => { var c = Host.Engine.Coverage(v.Id); return (a.Item1 + c.Guarded, a.Item2 + c.Total); });
         StatusDetail.Text = found.Count == 0 ? "VaultGuard didn't find a browser, wallet or messenger it knows. You can add your own files under Vaults."
             : $"{guarded} of {total} files are guarded right now. Files an app has open can't be guarded until it closes them.";
-        Dot.Fill = new SolidColorBrush(found.Count == 0 ? Color.FromRgb(140, 140, 140) : blocking == 0 ? Color.FromRgb(217, 119, 6) : Color.FromRgb(22, 163, 74));
         WatchAll.Visibility = blocking > 0 ? Visibility.Visible : Visibility.Collapsed;
         BlockAll.Visibility = blocking < found.Count(v => !v.SharedByTools) ? Visibility.Visible : Visibility.Collapsed;
         NoActivity.Visibility = _activity.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshWrites();
-        BlockAll.IsEnabled = found.Any(v => !v.SharedByTools && Host.Settings.ModeOf(v.Id) == VaultMode.Watch);
+        var open = found.Where(v => !v.SharedByTools && Host.Settings.ModeOf(v.Id) != VaultMode.Block).ToList();
+        BlockAll.Content = open.Count == 1 ? "Block strangers from " + open[0].Name : "Turn on blocking";
         NoAlerts.Visibility = _alerts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        FrozenPanel.Visibility = _frozen.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ---- Frozen programs ----
@@ -258,18 +296,24 @@ public partial class MainWindow : Window
 
     void LoadVaults() => VaultList.ItemsSource = Host.Engine.Vaults.Where(v => !v.IsDecoy || Host.Settings.DecoysOn).Select(v =>
         {
-            var (guarded, total) = Host.Engine.Coverage(v.Id);
             var mode = Host.Settings.ModeOf(v.Id);
-            return (total, mode, Row: new VaultRow(v, (int)mode, v.Category + " · " + (mode == VaultMode.Off ? "Not watched" : total == 0 ? "Not found on this computer" : $"{guarded} of {total} files guarded right now")));
+            return (Host.Engine.Coverage(v.Id).Total, mode, Row: new VaultRow(v, (int)mode, VaultDetail(v)));
         })
-        .Where(x => x.total > 0 || x.mode == VaultMode.Off || ShowAll.IsChecked == true).Select(x => x.Row).ToList();
+        .Where(x => x.Total > 0 || x.mode == VaultMode.Off || ShowAll.IsChecked == true).Select(x => x.Row).ToList();
+
+    static string VaultDetail(Vault v)
+    {
+        var (guarded, total) = Host.Engine.Coverage(v.Id);
+        return v.Category + " · " + (Host.Settings.ModeOf(v.Id) == VaultMode.Off ? "Not watched" : total == 0 ? "Not found on this computer" : $"{guarded} of {total} files guarded right now");
+    }
 
     void OnShowAll(object s, RoutedEventArgs e) => LoadVaults();
 
     void OnMode(object s, SelectionChangedEventArgs e)
     {
-        var box = (ComboBox)s;
+        var box = (Selector)s;
         if (!box.IsLoaded || box.DataContext is not VaultRow row) return;
+        if (box.SelectedIndex < 0) { box.SelectedIndex = row.ModeIndex; return; } // one of the three is always chosen
         var mode = (VaultMode)box.SelectedIndex;
         if (mode == Host.Settings.ModeOf(row.Vault.Id)) return;
         if (mode == VaultMode.Block && row.Vault.SharedByTools && MessageBox.Show(
@@ -280,6 +324,7 @@ public partial class MainWindow : Window
         }
         Host.Settings.Modes[row.Vault.Id] = mode;
         Host.Settings.Save();
+        row.Change((int)mode, VaultDetail(row.Vault));
         RefreshHome();
     }
 
@@ -318,7 +363,12 @@ public partial class MainWindow : Window
         await LoadStartup();
     }
 
-    void LoadQuarantine() => ScanList.ItemsSource = _quarantine.List().Select(q => new ScanRow("In quarantine", q.Why, q.OriginalPath, "Put it back", null, q)).ToList();
+    void LoadQuarantine() => ShowScan([.. _quarantine.List().Select(q => new ScanRow(Path.GetFileName(q.OriginalPath), "In quarantine", false, q.Why, q.OriginalPath, "Put it back", null, q))]);
+    void ShowScan(List<ScanRow> rows)
+    {
+        ScanList.ItemsSource = rows;
+        ScanCard.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     void OnScanDownloads(object s, RoutedEventArgs e)
     {
@@ -341,8 +391,8 @@ public partial class MainWindow : Window
             await Dispatcher.Yield(DispatcherPriority.Background);
             int bad = results.Count(r => r.Verdict == Verdict.Malware), look = results.Count(r => r.Verdict == Verdict.LookCloser), skipped = results.Count(r => r.Verdict == Verdict.NotScanned);
             ScanStatus.Text = $"{files.Count} files: {bad} malware, {look} to look at, {skipped} not scanned";
-            ScanList.ItemsSource = results.Where(r => r.Verdict != Verdict.NothingFound).OrderBy(r => r.Verdict == Verdict.Malware ? 0 : r.Verdict == Verdict.LookCloser ? 1 : 2)
-                .Select(r => new ScanRow($"{r.VerdictText}: {Path.GetFileName(r.File)}", r.NotesText, r.File, "Quarantine", r, null)).ToList();
+            ShowScan([.. results.Where(r => r.Verdict != Verdict.NothingFound).OrderBy(r => r.Verdict == Verdict.Malware ? 0 : r.Verdict == Verdict.LookCloser ? 1 : 2)
+                .Select(r => new ScanRow(Path.GetFileName(r.File), r.VerdictText, r.Verdict != Verdict.NotScanned, r.NotesText, r.File, "Quarantine", r, null))]);
         }
         finally { ScanDownloads.IsEnabled = ScanPick.IsEnabled = true; }
     }
@@ -456,7 +506,7 @@ public partial class MainWindow : Window
         {
             var image = new RenderTargetBitmap((int)what.ActualWidth, (int)what.ActualHeight, 96, 96, PixelFormats.Pbgra32);
             var back = new DrawingVisual(); // the window's own background isn't part of the picture
-            using (var draw = back.RenderOpen()) draw.DrawRectangle(new SolidColorBrush(dark ? Color.FromRgb(32, 32, 32) : Colors.White), null, new Rect(0, 0, what.ActualWidth, what.ActualHeight));
+            using (var draw = back.RenderOpen()) draw.DrawRectangle(new SolidColorBrush(dark ? Color.FromRgb(10, 12, 22) : Colors.White), null, new Rect(0, 0, what.ActualWidth, what.ActualHeight));
             image.Render(back);
             image.Render(what);
             var png = new PngBitmapEncoder();
@@ -483,17 +533,27 @@ public partial class MainWindow : Window
                 WriteList.SelectedItem = null;
             }
         }
+        void SaveScreen(string name)
+        {
+            using var bitmap = new System.Drawing.Bitmap((int)SystemParameters.PrimaryScreenWidth, (int)SystemParameters.PrimaryScreenHeight);
+            using (var g = System.Drawing.Graphics.FromImage(bitmap)) g.CopyFromScreen(0, 0, 0, 0, bitmap.Size);
+            bitmap.Save(Path.Combine(folder, $"{n++:00} {name}.png"));
+        }
         await Task.Delay(4000); // time to see some live writes
+        SaveScreen("Whole screen");
         await Pages("");
         AlertWindow.Raise(new("sample", true, "free-game.exe acts like a password stealer", "VaultGuard froze it. Decide what happens next.",
             "C:\\SandboxTest\\Downloads\\free-game\\free-game.exe\nPublisher: Not signed", [new("End program", () => { }), new("Let it continue", () => { })]));
         await Task.Delay(900);
+        SaveScreen("Whole screen with alert");
         if (AlertWindow.Open is { } alert) { Save(alert, "Alert"); alert.Close(); }
 #pragma warning disable WPF0001 // choosing dark in code is marked as experimental
         App.Current.ThemeMode = ThemeMode.Dark;
 #pragma warning restore WPF0001
-        dark = true;
+        Look.Apply(dark = true);
         await Pages(", dark");
+        (Width, Height, Tabs.SelectedIndex) = (920, 720, 0);
+        await Pages(", small and dark");
         Host.Quit();
     }
 }

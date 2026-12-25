@@ -37,6 +37,7 @@ public partial class App : Application
         WriteLog = new JsonLog<FileWrite>(Folders.Data, "writes.jsonl");
         Writes = new WriteWatch(Folders, Settings, Engine, WriteLog);
 
+        Look.FollowWindows();
         _window = new MainWindow();
         Engine.Activity += x => Dispatcher.BeginInvoke(() => _window.OnActivity(x));
         Engine.Problem += x => Dispatcher.BeginInvoke(() => _window.OnProblem(x));
@@ -57,7 +58,7 @@ public partial class App : Application
         using (var g = Graphics.FromImage(bitmap))
         {
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using var brush = new SolidBrush(Color.FromArgb(37, 99, 235));
+            using var brush = new SolidBrush(Color.FromArgb(31, 43, 224));
             g.FillPolygon(brush, [new(16, 1), new(29, 6), new(28, 18), new(16, 31), new(4, 18), new(3, 6)]);
             using var pen = new Pen(Color.White, 3.5f);
             g.DrawLines(pen, [new PointF(10, 15), new(15, 20), new(23, 10)]);

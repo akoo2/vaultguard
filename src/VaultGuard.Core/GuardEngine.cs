@@ -248,7 +248,7 @@ public sealed class GuardEngine : IDisposable
                         var who = strangers.First(x => x.Pid == o.Pid);
                         gate.Step = "cancelling a stranger";
                         if (!paused.Any(x => x.Pid == o.Pid) && MayPause(who) && Programs.Freeze(who.Pid, who.Created)) paused.Add(who);
-                        OpenerFinder.Cancel(o, who.Created); // if it manages to ask again, the next look finds it
+                        OpenerFinder.Cancel(o); // the next look shows whether it is gone
                     }
                 }
                 MostLooks = Math.Max(MostLooks, looks);

@@ -1,227 +1,296 @@
 <Window x:Class="VaultGuard.App.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="VaultGuard" Width="1080" Height="720" MinWidth="860" MinHeight="560"
-        WindowStartupLocation="CenterScreen">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:app="clr-namespace:VaultGuard.App" Title="VaultGuard" Width="1240" Height="840" MinWidth="920" MinHeight="600"
+        WindowStartupLocation="CenterScreen" Background="{DynamicResource Ground}" Foreground="{DynamicResource Ink}" FontFamily="{StaticResource Face}" FontSize="14">
     <Window.Resources>
+        <Style x:Key="OutcomeChip" TargetType="ContentControl" BasedOn="{StaticResource Chip}"><Style.Triggers>
+            <DataTrigger Binding="{Binding Outcome}" Value="Refused"><Setter Property="Background" Value="{DynamicResource Tint}" /><Setter Property="Foreground" Value="{DynamicResource Link}" /><Setter Property="BorderBrush" Value="{DynamicResource Tint}" /></DataTrigger>
+            <DataTrigger Binding="{Binding Outcome}" Value="WatchedOnly"><Setter Property="Background" Value="{DynamicResource Warm}" /><Setter Property="Foreground" Value="{DynamicResource WarmText}" /><Setter Property="BorderBrush" Value="{DynamicResource Warm}" /></DataTrigger>
+            <DataTrigger Binding="{Binding Outcome}" Value="Frozen"><Setter Property="Background" Value="{DynamicResource Warm}" /><Setter Property="Foreground" Value="{DynamicResource WarmText}" /><Setter Property="BorderBrush" Value="{DynamicResource Warm}" /></DataTrigger>
+            <DataTrigger Binding="{Binding Outcome}" Value="GotIn"><Setter Property="Background" Value="{DynamicResource WarmText}" /><Setter Property="Foreground" Value="{DynamicResource Card}" /><Setter Property="BorderBrush" Value="{DynamicResource WarmText}" /></DataTrigger>
+        </Style.Triggers></Style>
+        <Style x:Key="WriteChip" TargetType="ContentControl" BasedOn="{StaticResource Chip}">
+            <Setter Property="Foreground" Value="{DynamicResource Ink}" /><Setter Property="BorderBrush" Value="Transparent" /><Setter Property="Margin" Value="0,-3,-12,0" />
+            <Style.Triggers><DataTrigger Binding="{Binding State}" Value="Writing"><Setter Property="Margin" Value="0,-3,0,0" /><Setter Property="Background" Value="{DynamicResource Tint}" /><Setter Property="Foreground" Value="{DynamicResource Link}" /></DataTrigger></Style.Triggers>
+        </Style>
+        <Style x:Key="ProgramName" TargetType="TextBlock" BasedOn="{StaticResource Main}"><Style.Triggers>
+            <DataTrigger Binding="{Binding Known}" Value="False"><Setter Property="Foreground" Value="{DynamicResource Mute}" /><Setter Property="FontWeight" Value="Normal" /></DataTrigger>
+        </Style.Triggers></Style>
+
+        <!-- Short rows on Home -->
+        <DataTemplate x:Key="HomeAlert"><Border Style="{StaticResource Line}"><DockPanel>
+            <StackPanel DockPanel.Dock="Right" Margin="16,0,0,0"><ContentControl Style="{StaticResource OutcomeChip}" Content="{Binding OutcomeText}" /><TextBlock Style="{StaticResource Small}" Text="{Binding When}" HorizontalAlignment="Right" /></StackPanel>
+            <StackPanel><TextBlock Style="{StaticResource Main}" Text="{Binding Program}" />
+                <TextBlock Style="{StaticResource Small}"><Run Text="{Binding VaultName, Mode=OneWay}" /><Run Text=", " /><Run Text="{Binding FileName, Mode=OneWay}" /></TextBlock></StackPanel>
+        </DockPanel></Border></DataTemplate>
+        <DataTemplate x:Key="HomeWrite"><Border Style="{StaticResource Line}"><DockPanel>
+            <StackPanel DockPanel.Dock="Right" Margin="16,0,0,0"><ContentControl Style="{StaticResource WriteChip}" Content="{Binding StateText}" /><TextBlock Style="{StaticResource Small}" Text="{Binding SizeText}" HorizontalAlignment="Right" /></StackPanel>
+            <StackPanel><TextBlock Style="{StaticResource Main}" Text="{Binding FileName}" /><TextBlock Style="{StaticResource Small}"><Run Text="by " /><Run Text="{Binding ProgramText, Mode=OneWay}" /></TextBlock></StackPanel>
+        </DockPanel></Border></DataTemplate>
+
         <DataTemplate x:Key="WriteRow">
-            <StackPanel>
+            <StackPanel Background="Transparent">
                 <Grid>
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="92" /><ColumnDefinition Width="5*" /><ColumnDefinition Width="4*" /><ColumnDefinition Width="190" /></Grid.ColumnDefinitions>
-                    <TextBlock Style="{StaticResource Small}" Text="{Binding When}" />
-                    <StackPanel Grid.Column="1" Margin="0,0,20,0">
-                        <TextBlock Style="{StaticResource Main}" Text="{Binding FileName}" FontWeight="SemiBold" />
-                        <TextBlock Style="{StaticResource Small}" Text="{Binding Folder}" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" Margin="0,0,20,0">
-                        <TextBlock Text="{Binding ProgramText}"><TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Main}"><Style.Triggers>
-                            <DataTrigger Binding="{Binding Known}" Value="False"><Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" /></DataTrigger>
-                        </Style.Triggers></Style></TextBlock.Style></TextBlock>
-                        <TextBlock Style="{StaticResource Small}" Text="{Binding PublisherText}" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="3">
-                        <TextBlock Text="{Binding StateText}" HorizontalAlignment="Right"><TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
-                            <DataTrigger Binding="{Binding State}" Value="Writing"><Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" /><Setter Property="FontWeight" Value="SemiBold" /></DataTrigger>
-                        </Style.Triggers></Style></TextBlock.Style></TextBlock>
-                        <TextBlock Style="{StaticResource Small}" Text="{Binding SizeText}" HorizontalAlignment="Right" />
-                    </StackPanel>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92" /><ColumnDefinition Width="5*" /><ColumnDefinition Width="5*" /><ColumnDefinition Width="120" /></Grid.ColumnDefinitions>
+                    <TextBlock Style="{StaticResource Time}" Text="{Binding When}" />
+                    <StackPanel Grid.Column="1" Margin="0,0,20,0"><TextBlock Style="{StaticResource Main}" Text="{Binding FileName}" /><TextBlock Style="{StaticResource Small}" Text="{Binding Folder}" /></StackPanel>
+                    <StackPanel Grid.Column="2" Margin="0,0,16,0"><TextBlock Style="{StaticResource ProgramName}" Text="{Binding ProgramText}" /><TextBlock Style="{StaticResource Small}" Text="{Binding PublisherText}" /></StackPanel>
+                    <StackPanel Grid.Column="3"><ContentControl Style="{StaticResource WriteChip}" Content="{Binding StateText}" /><TextBlock Style="{StaticResource Small}" Text="{Binding SizeText}" HorizontalAlignment="Right" /></StackPanel>
                 </Grid>
-                <StackPanel Margin="92,10,0,4" Visibility="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}, Converter={StaticResource ShowIf}}">
-                    <TextBlock Style="{StaticResource Quiet}" FontSize="12" LineHeight="18" Text="{Binding Details}" />
-                    <WrapPanel Margin="0,10,0,0"><Button Content="Show file" Click="OnShowFile" Margin="0,0,8,0" /><Button Content="Show program" Click="OnShowProgram" /></WrapPanel>
+                <StackPanel Margin="92,12,0,4" Visibility="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}, Converter={StaticResource ShowIf}}">
+                    <TextBlock Style="{StaticResource Exact}" Text="{Binding Details}" />
+                    <WrapPanel Margin="0,12,0,0"><Button Content="Show file" Click="OnShowFile" Margin="0,0,8,0" /><Button Content="Show program" Click="OnShowProgram" /></WrapPanel>
                 </StackPanel>
             </StackPanel>
         </DataTemplate>
         <DataTemplate x:Key="ActivityRow">
-            <StackPanel>
+            <StackPanel Background="Transparent">
                 <Grid>
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="92" /><ColumnDefinition Width="5*" /><ColumnDefinition Width="4*" /><ColumnDefinition Width="190" /></Grid.ColumnDefinitions>
-                    <TextBlock Style="{StaticResource Small}" Text="{Binding When}" />
-                    <StackPanel Grid.Column="1" Margin="0,0,20,0">
-                        <TextBlock Style="{StaticResource Main}" Text="{Binding Program}" FontWeight="SemiBold" />
-                        <TextBlock Style="{StaticResource Small}" Text="{Binding PublisherText}" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" Margin="0,0,20,0">
-                        <TextBlock Style="{StaticResource Main}" Text="{Binding VaultName}" />
-                        <TextBlock Style="{StaticResource Small}" Text="{Binding FileName}" />
-                    </StackPanel>
-                    <TextBlock Grid.Column="3" Text="{Binding OutcomeText}" TextAlignment="Right" TextWrapping="Wrap"><TextBlock.Style><Style TargetType="TextBlock">
-                        <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" /><Style.Triggers>
-                        <DataTrigger Binding="{Binding Severity}" Value="Warning"><Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" /></DataTrigger>
-                        <DataTrigger Binding="{Binding Severity}" Value="Critical"><Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" /></DataTrigger>
-                    </Style.Triggers></Style></TextBlock.Style></TextBlock>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="92" /><ColumnDefinition Width="5*" /><ColumnDefinition Width="4*" /><ColumnDefinition Width="Auto" MinWidth="170" /></Grid.ColumnDefinitions>
+                    <TextBlock Style="{StaticResource Time}" Text="{Binding When}" />
+                    <StackPanel Grid.Column="1" Margin="0,0,20,0"><TextBlock Style="{StaticResource Main}" Text="{Binding Program}" /><TextBlock Style="{StaticResource Small}" Text="{Binding PublisherText}" /></StackPanel>
+                    <StackPanel Grid.Column="2" Margin="0,0,16,0"><TextBlock Style="{StaticResource Main}" Text="{Binding VaultName}" /><TextBlock Style="{StaticResource Small}" Text="{Binding FileName}" /></StackPanel>
+                    <ContentControl Grid.Column="3" Style="{StaticResource OutcomeChip}" Content="{Binding OutcomeText}" />
                 </Grid>
-                <TextBlock Margin="92,10,0,4" Style="{StaticResource Quiet}" FontSize="12" LineHeight="18" Text="{Binding Details}"
+                <TextBlock Margin="92,12,0,4" Style="{StaticResource Exact}" Text="{Binding Details}"
                            Visibility="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}, Converter={StaticResource ShowIf}}" />
             </StackPanel>
         </DataTemplate>
     </Window.Resources>
 
+    <Border Background="{DynamicResource Ground}">
     <TabControl x:Name="Tabs" Style="{StaticResource Side}" ItemContainerStyle="{StaticResource SideItem}" SelectionChanged="OnTab">
-        <TabItem Header="Home">
+        <TabItem Header="Home" Tag="{StaticResource IconHome}">
             <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="36,28">
-                <StackPanel Orientation="Horizontal">
-                    <Ellipse x:Name="Dot" Width="10" Height="10" Margin="0,2,12,0" VerticalAlignment="Center" />
-                    <TextBlock x:Name="Status" Style="{StaticResource H1}" />
-                </StackPanel>
-                <TextBlock x:Name="StatusDetail" Style="{StaticResource Quiet}" Margin="22,0,0,0" />
-                <WrapPanel Margin="22,16,0,0">
-                    <Button x:Name="BlockAll" Content="Turn on blocking" Click="OnBlockAll" Margin="0,0,8,0" />
-                    <Button x:Name="WatchAll" Content="Back to watch only" Click="OnWatchAll" />
-                </WrapPanel>
-                <StackPanel x:Name="FrozenPanel" Visibility="Collapsed">
-                    <TextBlock Style="{StaticResource H2}" Text="Frozen programs" />
-                    <ItemsControl x:Name="FrozenList"><ItemsControl.ItemTemplate><DataTemplate>
-                        <Border Style="{StaticResource Line}"><DockPanel>
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Button Content="End it" Click="OnEndFrozen" Margin="0,0,8,0" /><Button Content="Let it continue" Click="OnContinueFrozen" />
-                            </StackPanel>
-                            <StackPanel><TextBlock Text="{Binding Program}" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Quiet}" FontSize="12" Text="{Binding ReasonText}" /></StackPanel>
-                        </DockPanel></Border>
-                    </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-                </StackPanel>
-                <TextBlock Style="{StaticResource H2}" Text="Needs a look" />
-                <TextBlock x:Name="NoAlerts" Style="{StaticResource Quiet}" Text="Nothing in the last day." />
-                <ListBox x:Name="RecentAlerts" Style="{StaticResource ShortList}" ItemTemplate="{StaticResource ActivityRow}" />
-                <DockPanel>
-                    <Button DockPanel.Dock="Right" Content="See all" Click="OnSeeWrites" VerticalAlignment="Bottom" Margin="0,0,0,6" />
-                    <TextBlock Style="{StaticResource H2}" Text="Latest file writes" />
-                </DockPanel>
-                <TextBlock x:Name="NoWrites" Style="{StaticResource Quiet}" Text="None seen yet." />
-                <ListBox x:Name="RecentWrites" Style="{StaticResource ShortList}" ItemTemplate="{StaticResource WriteRow}" />
+                <Border Background="{DynamicResource Blue}" CornerRadius="28" Padding="40,34" TextElement.Foreground="{DynamicResource OnBlue}"><Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="Status" FontSize="42" LineHeight="46" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <ItemsControl x:Name="HeroVaults" Focusable="False" Margin="0,14,0,0" Foreground="{DynamicResource OnBlue}">
+                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate><DataTemplate><StackPanel Orientation="Horizontal" Margin="0,0,24,6">
+                                <Border Width="13" Height="13" CornerRadius="4" BorderThickness="2" BorderBrush="{DynamicResource OnBlue}" Margin="0,1,9,0"><Border.Style><Style TargetType="Border"><Style.Triggers>
+                                    <DataTrigger Binding="{Binding Blocked}" Value="True"><Setter Property="Background" Value="{DynamicResource OnBlue}" /></DataTrigger></Style.Triggers></Style></Border.Style></Border>
+                                <TextBlock><Run Text="{Binding Name, Mode=OneWay}" FontWeight="SemiBold" /><Run Text=" " /><Run Text="{Binding State, Mode=OneWay}" /></TextBlock>
+                            </StackPanel></DataTemplate></ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock x:Name="StatusDetail" TextWrapping="Wrap" FontSize="13" Margin="0,8,24,0" />
+                        <WrapPanel Margin="0,20,0,0">
+                            <Button x:Name="BlockAll" Style="{StaticResource HeroButton}" Content="Turn on blocking" Click="OnBlockAll" Margin="0,0,8,8" />
+                            <Button x:Name="WatchAll" Style="{StaticResource HeroLineButton}" Content="Back to watch only" Click="OnWatchAll" Margin="0,0,0,8" />
+                        </WrapPanel>
+                    </StackPanel>
+                    <app:Dial x:Name="HeroDial" Grid.Column="1" Width="236" Height="236" Margin="24,0,0,0" Stroke="{DynamicResource OnBlue}" VerticalAlignment="Center" />
+                </Grid></Border>
+
+                <ItemsControl x:Name="FrozenList" Focusable="False"><ItemsControl.ItemTemplate><DataTemplate>
+                    <Border Background="{DynamicResource Warm}" CornerRadius="20" Padding="24,18" Margin="0,20,0,0" TextElement.Foreground="{DynamicResource Ink}"><DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0,0,0">
+                            <Button Style="{StaticResource InkButton}" Content="End program" Click="OnEndFrozen" Margin="0,0,8,0" /><Button Content="Let it continue" BorderBrush="{DynamicResource Ink}" Click="OnContinueFrozen" />
+                        </StackPanel>
+                        <StackPanel VerticalAlignment="Center"><TextBlock FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"><Run Text="{Binding Program, Mode=OneWay}" /><Run Text=" is frozen" /></TextBlock><TextBlock Text="{Binding ReasonText}" TextWrapping="Wrap" Margin="0,2,0,0" /></StackPanel>
+                    </DockPanel></Border>
+                </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+
+                <Grid Margin="0,20,0,0" SizeChanged="OnTwoColumns">
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="20" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <Border Style="{StaticResource CardBox}" VerticalAlignment="Top" Margin="0,0,0,16"><StackPanel>
+                        <DockPanel><Button DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Content="See who opened vaults" Click="OnSeeWho" VerticalAlignment="Top" /><TextBlock Style="{StaticResource H2}" Text="Needs a look" /></DockPanel>
+                        <TextBlock x:Name="NoAlerts" Style="{StaticResource Quiet}" Text="Nothing in the last day." />
+                        <ItemsControl x:Name="RecentAlerts" Focusable="False" ItemTemplate="{StaticResource HomeAlert}" />
+                    </StackPanel></Border>
+                    <Border Grid.Column="2" Style="{StaticResource CardBox}" VerticalAlignment="Top"><StackPanel>
+                        <DockPanel><Button DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Content="See all writes" Click="OnSeeWrites" VerticalAlignment="Top" /><TextBlock Style="{StaticResource H2}" Text="Latest file writes" /></DockPanel>
+                        <TextBlock x:Name="NoWrites" Style="{StaticResource Quiet}" Text="None seen yet." />
+                        <ItemsControl x:Name="RecentWrites" Focusable="False" ItemTemplate="{StaticResource HomeWrite}" />
+                    </StackPanel></Border>
+                </Grid>
             </StackPanel></ScrollViewer>
         </TabItem>
 
-        <TabItem Header="File writes">
-            <DockPanel Margin="36,28,36,0">
+        <TabItem Header="File writes" Tag="{StaticResource IconWrites}">
+            <DockPanel Margin="36,28">
                 <StackPanel DockPanel.Dock="Top">
                     <TextBlock Style="{StaticResource H1}" Text="File writes" />
                     <TextBlock x:Name="WritesDetail" Style="{StaticResource Quiet}" />
-                    <DockPanel Margin="0,16,0,8">
+                    <DockPanel Margin="0,18,0,18">
                         <Button DockPanel.Dock="Right" Content="Clear list" Click="OnClearWrites" />
-                        <CheckBox DockPanel.Dock="Right" x:Name="OnlyNow" Content="Only open or being written" Click="OnFilterWrites" Margin="16,0" />
+                        <CheckBox DockPanel.Dock="Right" x:Name="OnlyNow" Content="Only open or being written" Click="OnFilterWrites" Margin="18,0" VerticalAlignment="Center" FontWeight="SemiBold" />
                         <Grid>
-                            <TextBox x:Name="WriteSearch" TextChanged="OnFilterWrites" AutomationProperties.Name="Search file writes" />
-                            <TextBlock x:Name="WriteSearchHint" Text="Search files, programs or publishers" IsHitTestVisible="False" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <TextBox x:Name="WriteSearch" Style="{StaticResource SearchBox}" TextChanged="OnFilterWrites" AutomationProperties.Name="Search file writes" />
+                            <TextBlock x:Name="WriteSearchHint" Text="Search files, programs or publishers" IsHitTestVisible="False" VerticalAlignment="Center" Margin="48,0,0,0" Foreground="{DynamicResource Mute}" TextTrimming="CharacterEllipsis" />
                         </Grid>
                     </DockPanel>
                 </StackPanel>
-                <Grid>
-                    <ListBox x:Name="WriteList" Style="{StaticResource LongList}" ItemTemplate="{StaticResource WriteRow}" />
-                    <TextBlock x:Name="WritesEmpty" Style="{StaticResource Quiet}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Grid>
+                <Border Style="{StaticResource CardBox}" Padding="24,14,8,14"><DockPanel>
+                    <Grid DockPanel.Dock="Top" Margin="0,0,20,10">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="92" /><ColumnDefinition Width="5*" /><ColumnDefinition Width="5*" /><ColumnDefinition Width="120" /></Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource Small}" FontWeight="SemiBold" Text="Time" /><TextBlock Grid.Column="1" Style="{StaticResource Small}" FontWeight="SemiBold" Text="File" />
+                        <TextBlock Grid.Column="2" Style="{StaticResource Small}" FontWeight="SemiBold" Text="Program" /><TextBlock Grid.Column="3" Style="{StaticResource Small}" FontWeight="SemiBold" Text="What it did" HorizontalAlignment="Right" />
+                    </Grid>
+                    <Grid>
+                        <ListBox x:Name="WriteList" Style="{StaticResource LongList}" ItemTemplate="{StaticResource WriteRow}" AutomationProperties.Name="File writes" />
+                        <TextBlock x:Name="WritesEmpty" Style="{StaticResource Quiet}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                </DockPanel></Border>
             </DockPanel>
         </TabItem>
 
-        <TabItem Header="Vaults">
-            <DockPanel Margin="36,28,36,0">
+        <TabItem Header="Vaults" Tag="{StaticResource IconVaults}">
+            <DockPanel Margin="36,28">
                 <TextBlock DockPanel.Dock="Top" Style="{StaticResource H1}" Text="Vaults" />
+                <TextBlock DockPanel.Dock="Top" Style="{StaticResource Quiet}" Margin="0,0,0,8" Text="Watch only shows who opens a vault. Block lets in only the vault's own app and programs you trust." />
                 <TabControl x:Name="VaultTabs" Style="{StaticResource Top}" ItemContainerStyle="{StaticResource TopItem}">
                     <TabItem Header="Protected apps">
                         <DockPanel>
-                            <StackPanel DockPanel.Dock="Top">
-                                <TextBlock Style="{StaticResource Quiet}" Text="Watch only shows who opens a vault. Block lets in only the vault's own app and programs you trust." />
-                                <WrapPanel Margin="0,12,0,4"><Button Content="Add a file" Click="OnAddFile" Margin="0,0,8,0" /><Button Content="Add a folder" Click="OnAddFolder" Margin="0,0,16,0" />
-                                    <CheckBox x:Name="ShowAll" Content="Show apps I don't have" Click="OnShowAll" /></WrapPanel>
-                            </StackPanel>
+                            <WrapPanel DockPanel.Dock="Bottom" Margin="0,14,0,0"><Button Content="Add a file" Click="OnAddFile" Margin="0,0,8,0" /><Button Content="Add a folder" Click="OnAddFolder" Margin="0,0,20,0" />
+                                <CheckBox x:Name="ShowAll" Content="Show apps I don't have" Click="OnShowAll" VerticalAlignment="Center" FontWeight="SemiBold" /></WrapPanel>
                             <ItemsControl x:Name="VaultList" Style="{StaticResource PlainList}"><ItemsControl.ItemTemplate><DataTemplate>
-                                <Border Style="{StaticResource Line}"><DockPanel>
-                                    <ComboBox DockPanel.Dock="Right" Width="140" SelectedIndex="{Binding ModeIndex, Mode=OneTime}" SelectionChanged="OnMode" VerticalAlignment="Center" AutomationProperties.Name="{Binding Name}">
-                                        <ComboBoxItem Content="Off" /><ComboBoxItem Content="Watch only" /><ComboBoxItem Content="Block" />
-                                    </ComboBox>
-                                    <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Small}" Text="{Binding Detail}" /></StackPanel>
+                                <Border Style="{StaticResource CardBox}" Padding="22,18" Margin="0,0,0,10"><DockPanel>
+                                    <Grid Width="50" Height="50" Margin="0,0,18,0">
+                                        <Ellipse StrokeThickness="2.5"><Ellipse.Style><Style TargetType="Ellipse"><Setter Property="Stroke" Value="{DynamicResource Link}" /><Style.Triggers>
+                                            <DataTrigger Binding="{Binding ModeIndex}" Value="0"><Setter Property="Stroke" Value="{DynamicResource Hairline}" /></DataTrigger>
+                                            <DataTrigger Binding="{Binding ModeIndex}" Value="2"><Setter Property="Stroke" Value="{DynamicResource Blue}" /><Setter Property="Fill" Value="{DynamicResource Blue}" /></DataTrigger></Style.Triggers></Style></Ellipse.Style></Ellipse>
+                                        <Path Data="M25,25 L25,13 M25,25 L35.4,31 M25,25 L14.6,31" StrokeThickness="3.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"><Path.Style><Style TargetType="Path"><Setter Property="Stroke" Value="{DynamicResource Link}" /><Style.Triggers>
+                                            <DataTrigger Binding="{Binding ModeIndex}" Value="0"><Setter Property="Stroke" Value="{DynamicResource Mute}" /></DataTrigger>
+                                            <DataTrigger Binding="{Binding ModeIndex}" Value="2"><Setter Property="Stroke" Value="{DynamicResource OnBlue}" /></DataTrigger></Style.Triggers></Style></Path.Style></Path>
+                                    </Grid>
+                                    <ListBox DockPanel.Dock="Right" Style="{StaticResource Choice}" ItemContainerStyle="{StaticResource ChoiceItem}" SelectedIndex="{Binding ModeIndex, Mode=OneTime}" SelectionChanged="OnMode" VerticalAlignment="Center" Margin="16,0,0,0" AutomationProperties.Name="{Binding Name}">
+                                        <ListBoxItem Content="Off" /><ListBoxItem Content="Watch only" /><ListBoxItem Content="Block" Tag="Block" />
+                                    </ListBox>
+                                    <StackPanel VerticalAlignment="Center"><TextBlock Text="{Binding Name}" FontSize="19" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" /><TextBlock Style="{StaticResource Small}" Text="{Binding Detail}" /></StackPanel>
                                 </DockPanel></Border>
                             </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
                         </DockPanel>
                     </TabItem>
                     <TabItem Header="Who opened them">
-                        <Grid>
-                            <ListBox x:Name="ActivityList" Style="{StaticResource LongList}" ItemTemplate="{StaticResource ActivityRow}" />
-                            <TextBlock x:Name="NoActivity" Style="{StaticResource Quiet}" Text="Nobody yet." />
-                        </Grid>
+                        <Border Style="{StaticResource CardBox}" Padding="24,14,8,14"><DockPanel>
+                            <Grid DockPanel.Dock="Top" Margin="0,0,20,10">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="92" /><ColumnDefinition Width="5*" /><ColumnDefinition Width="4*" /><ColumnDefinition Width="170" /></Grid.ColumnDefinitions>
+                                <TextBlock Style="{StaticResource Small}" FontWeight="SemiBold" Text="Time" /><TextBlock Grid.Column="1" Style="{StaticResource Small}" FontWeight="SemiBold" Text="Program" />
+                                <TextBlock Grid.Column="2" Style="{StaticResource Small}" FontWeight="SemiBold" Text="Vault" /><TextBlock Grid.Column="3" Style="{StaticResource Small}" FontWeight="SemiBold" Text="What happened" HorizontalAlignment="Right" />
+                            </Grid>
+                            <Grid>
+                                <ListBox x:Name="ActivityList" Style="{StaticResource LongList}" ItemTemplate="{StaticResource ActivityRow}" AutomationProperties.Name="Who opened vaults" />
+                                <TextBlock x:Name="NoActivity" Style="{StaticResource Quiet}" Text="Nobody yet." HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Grid>
+                        </DockPanel></Border>
                     </TabItem>
                 </TabControl>
             </DockPanel>
         </TabItem>
 
-        <TabItem Header="Checkup">
-            <DockPanel Margin="36,28,36,0">
+        <TabItem Header="Checkup" Tag="{StaticResource IconCheckup}">
+            <DockPanel Margin="36,28">
                 <TextBlock DockPanel.Dock="Top" Style="{StaticResource H1}" Text="Checkup" />
                 <TabControl x:Name="CheckTabs" Style="{StaticResource Top}" ItemContainerStyle="{StaticResource TopItem}">
                     <TabItem Header="Startup">
                         <DockPanel>
-                            <TextBlock DockPanel.Dock="Top" Style="{StaticResource Quiet}" Text="Programs that start with Windows. Malware often hides here. Switching one off can be undone. Scheduled tasks and services aren't listed." />
-                            <ItemsControl x:Name="StartupList" Style="{StaticResource PlainList}"><ItemsControl.ItemTemplate><DataTemplate>
+                            <TextBlock DockPanel.Dock="Top" Style="{StaticResource Quiet}" Margin="0,0,0,16" Text="Programs that start with Windows. Malware often hides here. Switching one off can be undone. Scheduled tasks and services aren't listed." />
+                            <Border Style="{StaticResource CardBox}" Padding="24,8,8,8" VerticalAlignment="Top"><ItemsControl x:Name="StartupList" Style="{StaticResource PlainList}"><ItemsControl.ItemTemplate><DataTemplate>
                                 <Border Style="{StaticResource Line}"><DockPanel>
                                     <Button DockPanel.Dock="Right" Content="{Binding Action}" Click="OnStartup" VerticalAlignment="Center" Margin="16,0,0,0" />
-                                    <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Small}" Text="{Binding Command}" ToolTip="{Binding Command}" />
-                                        <TextBlock Style="{StaticResource Small}" Text="{Binding Notes}" /></StackPanel>
+                                    <StackPanel><TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Quiet}" Text="{Binding Notes}" Margin="0,2,0,0" />
+                                        <TextBlock Style="{StaticResource Time}" Text="{Binding Command}" ToolTip="{Binding Command}" TextTrimming="CharacterEllipsis" /></StackPanel>
                                 </DockPanel></Border>
-                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl></Border>
                         </DockPanel>
                     </TabItem>
                     <TabItem Header="Scan">
                         <DockPanel>
                             <StackPanel DockPanel.Dock="Top">
                                 <TextBlock Style="{StaticResource Quiet}" Text="Asks your installed antivirus about each file and adds simple warning signs. &quot;Nothing found&quot; doesn't prove a file is safe." />
-                                <WrapPanel Margin="0,12,0,4"><Button x:Name="ScanDownloads" Content="Scan Downloads" Click="OnScanDownloads" Margin="0,0,8,0" /><Button x:Name="ScanPick" Content="Choose files" Click="OnScanPick" Margin="0,0,16,0" />
-                                    <TextBlock x:Name="ScanStatus" Style="{StaticResource Quiet}" VerticalAlignment="Center" /></WrapPanel>
+                                <WrapPanel Margin="0,16"><Button x:Name="ScanDownloads" Style="{StaticResource BlueButton}" Content="Scan Downloads" Click="OnScanDownloads" Margin="0,0,8,0" /><Button x:Name="ScanPick" Content="Choose files" Click="OnScanPick" Margin="0,0,18,0" />
+                                    <TextBlock x:Name="ScanStatus" Style="{StaticResource Quiet}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" /></WrapPanel>
                             </StackPanel>
-                            <ItemsControl x:Name="ScanList" Style="{StaticResource PlainList}"><ItemsControl.ItemTemplate><DataTemplate>
+                            <Border x:Name="ScanCard" Style="{StaticResource CardBox}" Padding="24,8,8,8" VerticalAlignment="Top" Visibility="Collapsed"><ItemsControl x:Name="ScanList" Style="{StaticResource PlainList}"><ItemsControl.ItemTemplate><DataTemplate>
                                 <Border Style="{StaticResource Line}"><DockPanel>
                                     <Button DockPanel.Dock="Right" Content="{Binding Action}" Click="OnScanAction" VerticalAlignment="Center" Margin="16,0,0,0" />
-                                    <StackPanel><TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" /><TextBlock Style="{StaticResource Quiet}" Text="{Binding Notes}" FontSize="12" /><TextBlock Style="{StaticResource Small}" Text="{Binding Path}" ToolTip="{Binding Path}" /></StackPanel>
+                                    <StackPanel>
+                                        <DockPanel LastChildFill="False"><TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="420" />
+                                            <ContentControl Content="{Binding Chip}" Margin="10,-1,0,0"><ContentControl.Style><Style TargetType="ContentControl" BasedOn="{StaticResource Chip}"><Style.Triggers>
+                                                <DataTrigger Binding="{Binding Warns}" Value="True"><Setter Property="Background" Value="{DynamicResource Warm}" /><Setter Property="Foreground" Value="{DynamicResource WarmText}" /><Setter Property="BorderBrush" Value="{DynamicResource Warm}" /></DataTrigger></Style.Triggers></Style></ContentControl.Style></ContentControl></DockPanel>
+                                        <TextBlock Style="{StaticResource Quiet}" Text="{Binding Notes}" Margin="0,2,0,0" /><TextBlock Style="{StaticResource Time}" Text="{Binding Path}" ToolTip="{Binding Path}" TextTrimming="CharacterEllipsis" /></StackPanel>
                                 </DockPanel></Border>
-                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl></Border>
                         </DockPanel>
                     </TabItem>
                     <TabItem Header="Windows settings">
                         <DockPanel>
-                            <TextBlock DockPanel.Dock="Top" Style="{StaticResource Quiet}" Text="VaultGuard only reads these settings. You change them in Windows Security." />
-                            <ItemsControl x:Name="HealthList" Style="{StaticResource PlainList}"><ItemsControl.ItemTemplate><DataTemplate>
-                                <Border Style="{StaticResource Line}"><DockPanel><TextBlock DockPanel.Dock="Right" Text="{Binding StateText}" Margin="16,0,0,0" />
-                                    <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Quiet}" FontSize="12" Text="{Binding Detail}" /></StackPanel></DockPanel></Border>
-                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                            <TextBlock DockPanel.Dock="Top" Style="{StaticResource Quiet}" Margin="0,0,0,16" Text="VaultGuard only reads these settings. You change them in Windows Security." />
+                            <Border Style="{StaticResource CardBox}" Padding="24,8,8,8" VerticalAlignment="Top"><ItemsControl x:Name="HealthList" Style="{StaticResource PlainList}"><ItemsControl.ItemTemplate><DataTemplate>
+                                <Border Style="{StaticResource Line}"><DockPanel>
+                                    <ContentControl DockPanel.Dock="Right" Content="{Binding StateText}" Margin="16,0,0,0" VerticalAlignment="Center"><ContentControl.Style><Style TargetType="ContentControl" BasedOn="{StaticResource Chip}"><Style.Triggers>
+                                        <DataTrigger Binding="{Binding State}" Value="Good"><Setter Property="Background" Value="{DynamicResource Tint}" /><Setter Property="Foreground" Value="{DynamicResource Link}" /><Setter Property="BorderBrush" Value="{DynamicResource Tint}" /></DataTrigger>
+                                        <DataTrigger Binding="{Binding State}" Value="Improve"><Setter Property="Background" Value="{DynamicResource Warm}" /><Setter Property="Foreground" Value="{DynamicResource WarmText}" /><Setter Property="BorderBrush" Value="{DynamicResource Warm}" /></DataTrigger></Style.Triggers></Style></ContentControl.Style></ContentControl>
+                                    <StackPanel><TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Quiet}" Text="{Binding Detail}" Margin="0,2,0,0" /></StackPanel></DockPanel></Border>
+                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl></Border>
                         </DockPanel>
                     </TabItem>
                 </TabControl>
             </DockPanel>
         </TabItem>
 
-        <TabItem Header="I was hacked">
-            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="36,28" MaxWidth="720" HorizontalAlignment="Left">
-                <TextBlock Style="{StaticResource H1}" Text="If something was stolen" />
-                <TextBlock Style="{StaticResource Quiet}" Margin="0,0,0,8" Text="Work from top to bottom. Use a different device you trust, because this one may still be watched." />
-                <ItemsControl x:Name="HelpList"><ItemsControl.ItemTemplate><DataTemplate>
-                    <Border Style="{StaticResource Line}"><TextBlock Text="{Binding}" TextWrapping="Wrap" LineHeight="20" /></Border>
+        <TabItem Header="I was hacked" Tag="{StaticResource IconHacked}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="36,28">
+                <Border Background="{DynamicResource Ink}" CornerRadius="28" Padding="40,30" TextElement.Foreground="{DynamicResource OnInk}"><DockPanel>
+                    <TextBlock x:Name="HelpDone" DockPanel.Dock="Right" VerticalAlignment="Bottom" FontSize="16" FontWeight="SemiBold" Margin="24,0,0,0" AutomationProperties.LiveSetting="Polite" />
+                    <StackPanel><TextBlock Text="If something was stolen" FontSize="42" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock MaxWidth="520" HorizontalAlignment="Left" FontSize="15" TextWrapping="Wrap" Margin="0,4,0,0" Text="Work from top to bottom. Use a different device you trust, because this one may still be watched." /></StackPanel>
+                </DockPanel></Border>
+                <ItemsControl x:Name="HelpList" Focusable="False" MaxWidth="820" HorizontalAlignment="Left" Margin="0,12,0,0"><ItemsControl.ItemTemplate><DataTemplate>
+                    <Border Style="{StaticResource Line}"><CheckBox IsChecked="{Binding Done}" Click="OnHelpStep" VerticalContentAlignment="Top" AutomationProperties.Name="{Binding Title}">
+                        <StackPanel Margin="10,0,0,0"><TextBlock Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Style="{StaticResource Quiet}" Text="{Binding Detail}" Margin="0,2,0,0" /></StackPanel></CheckBox></Border>
                 </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
             </StackPanel></ScrollViewer>
         </TabItem>
 
-        <TabItem Header="Settings">
-            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="36,28" MaxWidth="720" HorizontalAlignment="Left">
+        <TabItem Header="Settings" Tag="{StaticResource IconSettings}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="36,28">
                 <TextBlock Style="{StaticResource H1}" Text="Settings" />
-                <CheckBox x:Name="SetAutoStart" Content="Start VaultGuard with Windows" Click="OnAutoStart" />
-                <TextBlock Style="{StaticResource H2}" Text="Warnings" />
-                <CheckBox x:Name="SetFreeze" Content="Freeze a program that behaves like a stealer (only in vaults set to Block)" Click="OnSetting" />
-                <CheckBox x:Name="SetClipboard" Content="Warn about swapped crypto addresses and scam commands" Click="OnSetting" />
-                <CheckBox x:Name="SetBrowser" Content="Warn when a browser is started under remote control" Click="OnSetting" />
-                <CheckBox x:Name="SetStartup" Content="Warn about new startup programs" Click="OnSetting" />
-                <CheckBox x:Name="SetDecoys" Content="Put decoy files in Documents\Wallet backup" Click="OnDecoys" />
-                <TextBlock Style="{StaticResource H2}" Text="File writes" />
-                <CheckBox x:Name="SetWrites" Content="Show which program writes which file" Click="OnWriteSetting" />
-                <CheckBox x:Name="SetAppData" Content="Include AppData, where apps keep their own files (a very long list)" Click="OnWriteSetting" />
-                <ItemsControl x:Name="FolderList"><ItemsControl.ItemTemplate><DataTemplate>
-                    <Border Style="{StaticResource Line}"><DockPanel><Button DockPanel.Dock="Right" Content="Remove" Click="OnRemoveFolder" /><TextBlock Text="{Binding}" TextWrapping="Wrap" VerticalAlignment="Center" /></DockPanel></Border>
-                </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-                <Button Content="Add a folder to watch" Click="OnAddWriteFolder" Margin="0,8,0,0" />
-                <TextBlock Style="{StaticResource H2}" Text="Programs you trust" />
-                <TextBlock x:Name="NoTrust" Style="{StaticResource Quiet}" Text="None. You can trust a program from an alert." />
-                <ItemsControl x:Name="TrustList"><ItemsControl.ItemTemplate><DataTemplate>
-                    <Border Style="{StaticResource Line}"><DockPanel><Button DockPanel.Dock="Right" Content="Remove" Click="OnUntrust" />
-                        <StackPanel><TextBlock Text="{Binding ProgramPath}" TextWrapping="Wrap" /><TextBlock Style="{StaticResource Small}" Text="{Binding VaultId}" /></StackPanel></DockPanel></Border>
-                </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-                <TextBlock Style="{StaticResource H2}" Text="What VaultGuard can't do" />
-                <TextBlock Style="{StaticResource Quiet}" LineHeight="20" Text="It can't stop malware that has administrator rights or hides inside your real browser. While an app is open, the files it keeps open can't be guarded. A program that writes a file and closes it at once may show as unknown. Keep your antivirus on." />
+                <TextBlock Style="{StaticResource Quiet}" Text="Changes are saved at once." />
+                <Grid Margin="0,18,0,0" SizeChanged="OnTwoColumns">
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="20" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <StackPanel>
+                        <Border Style="{StaticResource CardBox}" Margin="0,0,0,20"><StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="Warnings" />
+                            <CheckBox x:Name="SetFreeze" Style="{StaticResource Switch}" Click="OnSetting" AutomationProperties.Name="Freeze a program that behaves like a stealer, only in vaults set to Block"><StackPanel><TextBlock Text="Freeze a program that behaves like a stealer" FontWeight="SemiBold" TextWrapping="Wrap" /><TextBlock Style="{StaticResource Small}" Text="Only in vaults set to Block" /></StackPanel></CheckBox>
+                            <CheckBox x:Name="SetClipboard" Style="{StaticResource Switch}" Click="OnSetting" AutomationProperties.Name="Warn about swapped crypto addresses and scam commands"><TextBlock Text="Warn about swapped crypto addresses and scam commands" FontWeight="SemiBold" TextWrapping="Wrap" /></CheckBox>
+                            <CheckBox x:Name="SetBrowser" Style="{StaticResource Switch}" Click="OnSetting" AutomationProperties.Name="Warn when a browser is started under remote control"><TextBlock Text="Warn when a browser is started under remote control" FontWeight="SemiBold" TextWrapping="Wrap" /></CheckBox>
+                            <CheckBox x:Name="SetStartup" Style="{StaticResource Switch}" Click="OnSetting" AutomationProperties.Name="Warn about new startup programs"><TextBlock Text="Warn about new startup programs" FontWeight="SemiBold" TextWrapping="Wrap" /></CheckBox>
+                            <CheckBox x:Name="SetDecoys" Style="{StaticResource Switch}" Click="OnDecoys" AutomationProperties.Name="Put decoy files in Documents, Wallet backup"><StackPanel><TextBlock Text="Put decoy files in Documents\Wallet backup" FontWeight="SemiBold" TextWrapping="Wrap" /><TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="A program that opens one gives itself away" /></StackPanel></CheckBox>
+                        </StackPanel></Border>
+                        <Border Style="{StaticResource CardBox}" Margin="0,0,0,20"><StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="General" />
+                            <CheckBox x:Name="SetAutoStart" Style="{StaticResource Switch}" Click="OnAutoStart" AutomationProperties.Name="Start VaultGuard with Windows"><TextBlock Text="Start VaultGuard with Windows" FontWeight="SemiBold" TextWrapping="Wrap" /></CheckBox>
+                        </StackPanel></Border>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <Border Style="{StaticResource CardBox}" Margin="0,0,0,20"><StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="File writes" />
+                            <CheckBox x:Name="SetWrites" Style="{StaticResource Switch}" Click="OnWriteSetting" AutomationProperties.Name="Show which program writes which file"><TextBlock Text="Show which program writes which file" FontWeight="SemiBold" TextWrapping="Wrap" /></CheckBox>
+                            <CheckBox x:Name="SetAppData" Style="{StaticResource Switch}" Click="OnWriteSetting" AutomationProperties.Name="Include AppData, where apps keep their own files"><StackPanel><TextBlock Text="Include AppData" FontWeight="SemiBold" /><TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Where apps keep their own files (a very long list)" /></StackPanel></CheckBox>
+                            <ItemsControl x:Name="FolderList" Focusable="False"><ItemsControl.ItemTemplate><DataTemplate>
+                                <Border Style="{StaticResource Line}" Padding="0,8"><DockPanel><Button DockPanel.Dock="Right" Content="Remove" Click="OnRemoveFolder" Margin="12,0,0,0" /><TextBlock Style="{StaticResource Exact}" Text="{Binding}" VerticalAlignment="Center" /></DockPanel></Border>
+                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                            <Border Style="{StaticResource Line}" Padding="0,12,0,0"><Button Content="Add a folder to watch" Click="OnAddWriteFolder" HorizontalAlignment="Left" /></Border>
+                        </StackPanel></Border>
+                        <Border Style="{StaticResource CardBox}" Margin="0,0,0,20"><StackPanel>
+                            <TextBlock Style="{StaticResource H2}" Text="Programs you trust" />
+                            <TextBlock x:Name="NoTrust" Style="{StaticResource Quiet}" Text="None. You can trust a program from an alert." />
+                            <ItemsControl x:Name="TrustList" Focusable="False"><ItemsControl.ItemTemplate><DataTemplate>
+                                <Border Style="{StaticResource Line}" Padding="0,8"><DockPanel><Button DockPanel.Dock="Right" Content="Remove" Click="OnUntrust" Margin="12,0,0,0" />
+                                    <StackPanel><TextBlock Style="{StaticResource Exact}" Text="{Binding ProgramPath}" /><TextBlock Style="{StaticResource Small}" Text="{Binding VaultId}" /></StackPanel></DockPanel></Border>
+                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                        </StackPanel></Border>
+                    </StackPanel>
+                </Grid>
+                <TextBlock Style="{StaticResource H2}" Margin="0,4,0,4" Text="What VaultGuard can't do" />
+                <TextBlock Style="{StaticResource Quiet}" MaxWidth="760" HorizontalAlignment="Left" LineHeight="20" Text="It can't stop malware that has administrator rights or hides inside your real browser. While an app is open, the files it keeps open can't be guarded. A program that writes a file and closes it at once may show as unknown. Keep your antivirus on." />
             </StackPanel></ScrollViewer>
         </TabItem>
     </TabControl>
+    </Border>
 </Window>

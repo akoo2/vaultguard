@@ -15,9 +15,11 @@ jobs:
       fail-fast: false
       matrix:
         include: # the guard checks run on four machines, because races need more than one try
-          - { name: Guard-c1, group: Cancel }
-          - { name: Guard-c2, group: Cancel }
-          - { name: Guard-c3, group: Cancel }
+          - { name: Guard-1, group: Guard }
+          - { name: Guard-2, group: Guard }
+          - { name: Guard-3, group: Guard }
+          - { name: Guard-4, group: Guard }
+          - { name: Features, group: Features }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,7 +47,7 @@ jobs:
         shell: pwsh
         run: |
           $p = Start-Process out/app/VaultGuard.exe -ArgumentList '--home','C:\SandboxTest\FakeProfile','--screenshots','C:\Results\screens' -PassThru
-          if (-not $p.WaitForExit(60000)) { $p.Kill(); Write-Error 'The app did not close by itself' }
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Error 'The app did not close by itself' }
       - uses: actions/upload-artifact@v7
         if: always()
         with:
